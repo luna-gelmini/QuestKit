@@ -1,7 +1,7 @@
 {
   "name": "dev.ladyluh.questkit",
   "displayName": "QuestKit",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "unity": "2022.3",
   "description": "Quest Planner for VRChat avatars: analyzes a PC avatar, explains the best Quest conversion for every part, and builds an optimized Quest copy.",
   "author": {
@@ -10,7 +10,7 @@
   },
   "license": "MIT",
   "documentationUrl": "https://github.com/luna-gelmini/QuestKit",
-  "url": "https://github.com/luna-gelmini/QuestKit/releases/download/v1.0.0/dev.ladyluh.questkit-1.0.0.zip",
+  "url": "https://github.com/luna-gelmini/QuestKit/releases/download/v1.1.0/dev.ladyluh.questkit-1.1.0.zip",
   "vpmDependencies": {
     "com.vrchat.avatars": ">=3.7.0"
   },

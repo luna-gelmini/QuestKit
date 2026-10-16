@@ -35,6 +35,15 @@ remembers your choices, and it is stripped on upload.
 The header shows the projected value of each performance stat against the target, and which
 limits make Quest remove things outright.
 
+After a build the planner also shows:
+
+- **Upload check:** the VRChat SDK's own Quest rating for the copy, category by category, plus
+  anything that would block the upload (components or shaders Quest doesn't allow, missing
+  scripts, empty material slots).
+- **Preview:** the PC avatar and the Quest copy side by side, full body and face.
+- **Restore texture sizes:** the original Quest (Android) settings of every texture questkit
+  changed are saved before the first build; this button puts them back.
+
 ## What it decides
 
 | Part | What it measures | Options |

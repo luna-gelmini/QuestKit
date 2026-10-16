@@ -645,6 +645,29 @@ namespace QuestKit
             unusedBones = Cleanup.UnusedBones(avatar, scan, physBones.Where(p => p.keep).Select(p => p.pb));
         }
 
+        // Leaves renderers out of the build entirely. The triangle budget and merges are worked out
+        // without them, so nothing is spent on meshes that get deleted.
+        public void ExcludeRenderers(IEnumerable<Renderer> excluded)
+        {
+            var set = new HashSet<Renderer>(excluded);
+            foreach (var info in renderers.Where(i => set.Contains(i.r)).ToList())
+            {
+                renderers.Remove(info);
+                components.Add(new CompEntry
+                {
+                    c = info.r, path = info.path, type = info.r.GetType().Name, key = "comp:" + info.path + "#excluded",
+                    reason = "Left out of this build", remove = true, recommended = true,
+                });
+            }
+            foreach (var g in merges)
+            {
+                g.members.RemoveAll(m => set.Contains(m));
+                if (g.baseRenderer != null && set.Contains(g.baseRenderer)) g.baseRenderer = g.members.FirstOrDefault();
+            }
+            merges.RemoveAll(g => g.members.Count < 2 || g.baseRenderer == null);
+            totalTris = renderers.Where(i => !(i.r is ParticleSystemRenderer)).Sum(i => i.tris);
+        }
+
         public RendererInfo Info(Renderer r)
         {
             return renderers.FirstOrDefault(i => i.r == r);
