@@ -14,6 +14,7 @@ namespace QuestKit
         readonly Dictionary<string, bool> open = new Dictionary<string, bool>();
         GUIStyle wrap, small, header;
         float measuredMB = -1;
+        UploadCheck check;
         string measuredFor;
 
         static readonly string[] MatModeNames =
@@ -69,6 +70,7 @@ namespace QuestKit
 
             DrawTargets();
             DrawStats();
+            DrawUploadCheck();
 
             scroll = EditorGUILayout.BeginScrollView(scroll);
             foreach (var w in plan.warnings) EditorGUILayout.HelpBox(w, MessageType.Warning);
@@ -195,6 +197,27 @@ namespace QuestKit
                             GUIUtility.ExitGUI();
                         }
                 }
+            }
+        }
+
+        void DrawUploadCheck()
+        {
+            var built = plan.avatar.scene.GetRootGameObjects().FirstOrDefault(g => g.name == plan.outputName && g != plan.avatar);
+            if (built == null) return;
+            if (check != null && check.avatarName != built.name) check = null;
+            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+            {
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    GUILayout.Label(check == null ? "Upload check: " + built.name + " not checked yet"
+                        : "Upload check (VRChat SDK, Quest): " + UploadCheck.RatingName(check.overall), EditorStyles.boldLabel);
+                    if (GUILayout.Button(check == null ? "Check" : "Re-check", GUILayout.Width(80))) check = UploadCheck.Run(built);
+                }
+                if (check == null) return;
+                if (check.categories.Count > 0)
+                    GUILayout.Label(string.Join("  ·  ", check.categories.Select(c => c.Key + ": " + UploadCheck.RatingName(c.Value)).ToArray()), small);
+                foreach (var i in check.items)
+                    EditorGUILayout.HelpBox(i.text, i.level == UploadCheck.Level.Blocker ? MessageType.Error : i.level == UploadCheck.Level.Warning ? MessageType.Warning : MessageType.Info);
             }
         }
 
@@ -464,7 +487,8 @@ namespace QuestKit
             GameObject result;
             try { result = QuestBuilder.Build(plan); }
             finally { EditorUtility.ClearProgressBar(); }
-            ShowNotification(new GUIContent("Built " + result.name));
+            check = UploadCheck.Run(result);
+            ShowNotification(new GUIContent("Built " + result.name + (check.HasBlockers ? " (see Upload check)" : "")));
         }
     }
 }

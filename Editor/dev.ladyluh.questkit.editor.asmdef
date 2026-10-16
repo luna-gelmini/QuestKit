@@ -2,7 +2,8 @@
     "name": "dev.ladyluh.questkit.editor",
     "rootNamespace": "QuestKit",
     "references": [
-        "dev.ladyluh.questkit"
+        "dev.ladyluh.questkit",
+        "VRC.SDK3A"
     ],
     "includePlatforms": [
         "Editor"
