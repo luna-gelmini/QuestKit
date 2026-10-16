@@ -93,6 +93,23 @@ namespace QuestKit
                 }
                 if (GUILayout.Button("Apply: build " + plan.outputName, GUILayout.Height(28))) Apply();
             }
+            var folder = QuestBuilder.FolderFor(plan.outputName);
+            int saved = TextureBackup.Count(folder);
+            if (saved > 0)
+            {
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    GUILayout.Label(saved + " original textures have their Quest sizes saved from before the first build.", small);
+                    if (GUILayout.Button("Restore texture sizes", GUILayout.Width(150))
+                        && EditorUtility.DisplayDialog("Restore texture sizes",
+                            "Puts the Quest (Android) settings of " + saved + " textures back to how they were before questkit changed them. "
+                            + plan.outputName + " will use the original sizes until you build again.", "Restore", "Cancel"))
+                    {
+                        int n = TextureBackup.Restore(folder);
+                        ShowNotification(new GUIContent("Restored " + n + " textures"));
+                    }
+                }
+            }
         }
 
         void Analyze()

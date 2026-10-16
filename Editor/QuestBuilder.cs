@@ -12,7 +12,7 @@ namespace QuestKit
         public static GameObject Build(QuestPlan plan)
         {
             var src = plan.avatar;
-            string folder = "Assets/QuestKit/Generated/" + Safe(src.name);
+            string folder = FolderFor(plan.outputName);
             Directory.CreateDirectory(folder + "/Meshes");
 
             var old = src.scene.GetRootGameObjects().FirstOrDefault(g => g.name == plan.outputName && g != src);
@@ -217,7 +217,9 @@ namespace QuestKit
             if (plan.setTextureSizes)
             {
                 Progress("Setting Quest texture sizes", 0.85f);
-                foreach (var t in plan.textures.Where(x => x.used)) TextureUtil.SetAndroidSize(t.tex, t.size);
+                var used = plan.textures.Where(x => x.used).ToList();
+                TextureBackup.Save(folder, used.Select(x => x.tex));
+                foreach (var t in used) TextureUtil.SetAndroidSize(t.tex, t.size);
             }
 
             AssetDatabase.SaveAssets();
@@ -295,6 +297,12 @@ namespace QuestKit
         static void Progress(string what, float f)
         {
             EditorUtility.DisplayProgressBar("Quest Planner", what, f);
+        }
+
+        // One folder per output, so builds of different copies (Quest, PS1) never overwrite each other.
+        public static string FolderFor(string outputName)
+        {
+            return "Assets/QuestKit/Generated/" + Safe(outputName);
         }
 
         public static string Safe(string s)
