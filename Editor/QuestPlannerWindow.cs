@@ -15,6 +15,8 @@ namespace QuestKit
         GUIStyle wrap, small, header;
         float measuredMB = -1;
         UploadCheck check;
+        Texture2D preview;
+        string previewOf;
         string measuredFor;
 
         static readonly string[] MatModeNames =
@@ -71,6 +73,7 @@ namespace QuestKit
             DrawTargets();
             DrawStats();
             DrawUploadCheck();
+            DrawPreview();
 
             scroll = EditorGUILayout.BeginScrollView(scroll);
             foreach (var w in plan.warnings) EditorGUILayout.HelpBox(w, MessageType.Warning);
@@ -218,6 +221,41 @@ namespace QuestKit
                     GUILayout.Label(string.Join("  ·  ", check.categories.Select(c => c.Key + ": " + UploadCheck.RatingName(c.Value)).ToArray()), small);
                 foreach (var i in check.items)
                     EditorGUILayout.HelpBox(i.text, i.level == UploadCheck.Level.Blocker ? MessageType.Error : i.level == UploadCheck.Level.Warning ? MessageType.Warning : MessageType.Info);
+            }
+        }
+
+        void SetPreview(Texture2D tex, string of)
+        {
+            if (preview != null) DestroyImmediate(preview);
+            preview = tex;
+            previewOf = of;
+        }
+
+        void OnDisable()
+        {
+            if (preview != null) DestroyImmediate(preview);
+        }
+
+        void DrawPreview()
+        {
+            var built = plan.avatar.scene.GetRootGameObjects().FirstOrDefault(g => g.name == plan.outputName && g != plan.avatar);
+            if (built == null) return;
+            bool o;
+            if (!open.TryGetValue("preview", out o)) o = true;
+            o = EditorGUILayout.BeginFoldoutHeaderGroup(o, "Preview: " + plan.avatar.name + " and " + built.name);
+            EditorGUILayout.EndFoldoutHeaderGroup();
+            open["preview"] = o;
+            if (!o) return;
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                GUILayout.Label(preview != null && previewOf == built.name ? "PC on the left, Quest on the right." : "Not rendered yet.", small);
+                if (GUILayout.Button("Render", GUILayout.Width(80))) SetPreview(Preview.Render(plan.avatar, built), built.name);
+            }
+            if (preview != null && previewOf == built.name)
+            {
+                float w = EditorGUIUtility.currentViewWidth - 30;
+                var rect = GUILayoutUtility.GetRect(w, w * preview.height / preview.width);
+                GUI.DrawTexture(rect, preview, ScaleMode.ScaleToFit);
             }
         }
 
@@ -488,6 +526,7 @@ namespace QuestKit
             try { result = QuestBuilder.Build(plan); }
             finally { EditorUtility.ClearProgressBar(); }
             check = UploadCheck.Run(result);
+            SetPreview(Preview.Render(plan.avatar, result), result.name);
             ShowNotification(new GUIContent("Built " + result.name + (check.HasBlockers ? " (see Upload check)" : "")));
         }
     }
