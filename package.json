@@ -1,6 +1,6 @@
 {
   "name": "dev.ladyluh.questkit",
-  "displayName": "questkit",
+  "displayName": "QuestKit",
   "version": "1.0.0",
   "unity": "2022.3",
   "description": "Quest Planner for VRChat avatars: analyzes a PC avatar, explains the best Quest conversion for every part, and builds an optimized Quest copy.",
