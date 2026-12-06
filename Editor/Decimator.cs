@@ -63,13 +63,17 @@ namespace QuestKit
             if (target >= triCount) { trisAfter = triCount; return null; }
 
             // Points: vertices at the same position share one.
+            // Work in units of the bounding-box diagonal so tiny meshes (avatars stored at 1/100 scale) weld and
+            // measure the same as normal-sized ones.
+            float S = 1f / Mathf.Max(1e-12f, src.bounds.size.magnitude);
             st.pointOf = new int[n];
             var byPos = new Dictionary<Vector3Int, int>();
             for (int v = 0; v < n; v++)
             {
-                var key = Quantize(st.d.pos[v]);
+                var sp = st.d.pos[v] * S;
+                var key = Quantize(sp);
                 int pt;
-                if (!byPos.TryGetValue(key, out pt)) { pt = st.point.Count; byPos[key] = pt; st.point.Add(st.d.pos[v]); }
+                if (!byPos.TryGetValue(key, out pt)) { pt = st.point.Count; byPos[key] = pt; st.point.Add(sp); }
                 st.pointOf[v] = pt;
             }
             int P = st.point.Count;
@@ -95,7 +99,7 @@ namespace QuestKit
                 src.GetBlendShapeFrameVertices(s, src.GetBlendShapeFrameCount(s) - 1, deltas, null, null);
                 for (int v = 0; v < n; v++)
                 {
-                    if (deltas[v].sqrMagnitude < 1e-10f) continue;
+                    if ((deltas[v] * S).sqrMagnitude < 1e-10f) continue;
                     int p = st.pointOf[v];
                     if (prot) st.locked[p] = true;
                     else st.penalty[p] = Mathf.Max(st.penalty[p], 8f);
@@ -104,7 +108,7 @@ namespace QuestKit
 
             st.Q = new double[P * 10];
             st.wsum = new double[P];
-            double diag = src.bounds.size.magnitude * opt.maxError;
+            double diag = opt.maxError;
             st.maxErrorSq = diag * diag;
             var edgeTris = new Dictionary<long, int>();
             var edgeTri = new Dictionary<long, int>();

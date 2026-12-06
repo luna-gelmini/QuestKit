@@ -24,7 +24,7 @@ remembers your choices, and it is stripped on upload.
 
 ## Use
 
-1. Open **Tools > Quest Planner** and pick the PC avatar.
+1. Open **Tools > Quest Kit** and pick the PC avatar.
 2. Press **Analyze**.
 3. Pick a **target rank**. Very Poor is the default; Poor and above make the plan stricter.
 4. Go through the plan. Every row shows the recommendation and the reason, and anything you change
@@ -40,7 +40,15 @@ After a build the planner also shows:
 - **Upload check:** the VRChat SDK's own Quest rating for the copy, category by category, plus
   anything that would block the upload (components or shaders Quest doesn't allow, missing
   scripts, empty material slots).
-- **Preview:** the PC avatar and the Quest copy side by side, full body and face.
+- **Preview:** the PC avatar and the Quest copy side by side, full body and face. Areas that came
+  out much brighter (red) or darker (blue) on Quest are outlined, with a one-line summary.
+- **Build report:** triangles, material slots, PhysBones, contacts and parameter cost, next to the
+  previous build's numbers.
+- **Build to fit:** rebuilds with smaller textures and fewer triangles until the measured download
+  size fits a target in MB.
+- **Keep my edits:** change the Quest copy by hand (delete or toggle objects, move bones, swap
+  materials, set shapes, remove components) and every rebuild re-applies those changes. Each edit
+  is listed and can be forgotten one by one.
 - **Restore texture sizes:** the original Quest (Android) settings of every texture questkit
   changed are saved before the first build; this button puts them back.
 
@@ -48,7 +56,7 @@ After a build the planner also shows:
 
 | Part | What it measures | Options |
 | --- | --- | --- |
-| Materials | Shader, how much of the texture is actually clear, brightness, emission | Toon Standard, Toon Standard (Outline), Toon Lit, MatCap Lit, Additive, Multiply, Drop |
+| Materials | Shader, how much of the texture is actually clear, brightness, emission | Toon Standard, Toon Standard (Outline), Toon Lit, MatCap Lit, Additive, Multiply, any other VRChat/Mobile shader, Drop |
 | Textures | Surface area each texture covers, how much of it is on the head | 128 to 2048, or Auto |
 | PhysBones | How many vertices each one moves, bone count, colliders | Keep, thin or remove |
 | Contacts | Whether a receiver's parameter is used by any animator | Keep or remove |
@@ -61,13 +69,19 @@ How it decides:
 
 - **See-through materials:** Quest has no alpha blending. Bright or glowing parts become Additive,
   dark overlays (shadows, blush, lines) become Multiply, and the texture is baked to suit that
-  shader. A material only marked transparent but with a solid texture converts to Toon Standard.
+  shader. A material only marked transparent but with a solid texture converts to Toon Standard,
+  and so does a mostly solid cutout (a face or fur with clipped edges), so it doesn't turn
+  see-through. Glow only counts when the source shader has emission turned on.
+- **Layered surfaces:** a surface lying directly on another (decals, makeup, clothing over skin) is
+  lifted slightly along its normals so it doesn't z-fight on Quest.
 - **Texture sizes:** the budget comes from the 10 MB Quest download limit minus the meshes. Every
   texture starts small and the one with the most surface per pixel is doubled until the budget is
   spent. Face textures start at 1024. Sizes are set as Android overrides, so the PC build keeps
   full resolution.
 - **PhysBones:** above the Poor limits Quest disables every PhysBone, even on a Very Poor avatar.
-  The planner picks the set that moves the most of the mesh within those limits. A PhysBone with
+  The planner picks the set that moves the most of the mesh within those limits, counting the
+  extra endpoint bone VRChat adds to every chain end. Three or more sibling chains with the same
+  settings become one PhysBone. A PhysBone with
   several parallel chains (hair strands, skirt panels) can be thinned: every other chain leaves
   the simulation and copies its neighbours through rotation constraints, which roughly halves its
   bones. Collision checks are shared out so each PhysBone first gets its most useful collider
@@ -100,6 +114,8 @@ How it decides:
   copy as an Android bundle (no platform switch). Modular Avatar and VRCFury don't run in that
   build, so what they add at upload isn't counted.
 - Animated material properties other than lilToon glow only get a warning.
+- Scripts that change the Quest copy after a build should pass those steps to
+  `QuestBuilder.Build(plan, afterBuild)`, so they aren't recorded as hand edits.
 
 ## License
 

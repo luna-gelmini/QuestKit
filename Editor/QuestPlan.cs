@@ -9,7 +9,7 @@ using VRC.SDK3.Dynamics.PhysBone.Components;
 
 namespace QuestKit
 {
-    public enum MatMode { Keep, ToonStandard, ToonStandardOutline, ToonLit, MatcapLit, Additive, Multiply, Drop }
+    public enum MatMode { Keep, ToonStandard, ToonStandardOutline, ToonLit, MatcapLit, Additive, Multiply, Drop, Custom }
 
     public class MatEntry
     {
@@ -18,6 +18,7 @@ namespace QuestKit
         public MatMode mode, recommended;
         public string reason;
         public bool userSet;
+        public string customShader;
         public bool transparent, cutout, emissive;
         public float clearFraction, brightness;
         public int tris;
@@ -61,6 +62,11 @@ namespace QuestKit
         public int Transforms { get { return thin ? thinTransforms : transforms; } }
         public int Checks { get { return Transforms * colliders.Count; } }
         public IEnumerable<Component> ActiveColliders { get { return trimColliders ? keptColliders : (IEnumerable<Component>)colliders; } }
+
+        public Transform groupRoot;
+        public List<VRCPhysBone> members = new List<VRCPhysBone>();
+        public List<Transform> groupChains = new List<Transform>();
+        public IEnumerable<VRCPhysBone> Members { get { return members.Count > 0 ? members : new List<VRCPhysBone> { pb }; } }
     }
 
     public class ContactEntry
@@ -92,7 +98,7 @@ namespace QuestKit
     {
         public Renderer r;
         public string path, signature;
-        public bool blendShapesAnimated, materialsAnimated, neverVisible;
+        public bool blendShapesAnimated, materialsAnimated, neverVisible, layered;
         public int tris;
         public float headShare, ratio = 1f;
         public List<string> unusedShapes;
@@ -116,6 +122,10 @@ namespace QuestKit
         public bool reduce, reduceUserSet;
         public int triTarget, totalTris;
         public string lastReduction;
+        public int lastLayers;
+        public List<string> lastNotes = new List<string>();
+        public int lastEdits;
+        public bool keepEdits = true;
         public bool removeShapes = true, removeBones = true;
         // Options for tools that drive the planner with their own style.
         public float reduceTolerance = 0.004f;
@@ -196,6 +206,8 @@ namespace QuestKit
             p.scan = anim;
             p.protectedShapes = anim.protectedShapes;
             p.AnalyzeRenderers(anim);
+            var layered = Layers.Find(p.renderers.Where(i => !i.neverVisible).Select(i => i.r));
+            foreach (var i in p.renderers) i.layered = layered.Contains(i.r);
             p.AnalyzeMaterials();
             p.AnalyzePhysBones();
             p.AnalyzeContacts(anim);
@@ -384,7 +396,9 @@ namespace QuestKit
         public static bool IsEmissive(Material m)
         {
             if (m.HasProperty("_UseEmission") && m.GetFloat("_UseEmission") < 0.5f) return false;
-            if (!m.HasProperty("_UseEmission") && m.shader.name == "Standard" && !m.IsKeywordEnabled("_EMISSION")) return false;
+            if (m.HasProperty("_EnableEmission") && m.GetFloat("_EnableEmission") < 0.5f) return false;
+            if (m.HasProperty("_EmissionStrength") && m.HasProperty("_EnableEmission") && m.GetFloat("_EmissionStrength") <= 0f) return false;
+            if (!m.HasProperty("_UseEmission") && !m.HasProperty("_EnableEmission") && m.shader.name == "Standard" && !m.IsKeywordEnabled("_EMISSION")) return false;
             if (!m.HasProperty("_EmissionColor")) return false;
             var c = m.GetColor("_EmissionColor");
             return Mathf.Max(c.r, c.g, c.b) > 0.01f;
@@ -452,15 +466,63 @@ namespace QuestKit
                 e.key = "pb:" + e.path + "#" + System.Array.IndexOf(pb.GetComponents<VRCPhysBone>(), pb);
                 var rootT = pb.rootTransform != null ? pb.rootTransform : pb.transform;
                 var ignore = new HashSet<Transform>(pb.ignoreTransforms.Where(t => t != null));
-                e.transforms = CountChain(rootT, ignore, weights, ref e.weight);
+                e.transforms = CountChain(rootT, ignore, weights, ref e.weight) + (HasEndpoint(pb) ? Leaves(rootT, ignore) : 0);
                 foreach (var c in pb.colliders) if (c != null) e.colliders.Add(c);
                 e.checks = e.transforms * e.colliders.Count;
-                FindThinning(e, rootT, ignore);
+                FindThinning(e, rootT, ignore, HasEndpoint(pb));
                 physBones.Add(e);
+            }
+            GroupStrands(weights);
+        }
+
+        void GroupStrands(Dictionary<Transform, float> weights)
+        {
+            var roots = new HashSet<Transform>(physBones.Select(e => e.pb.rootTransform != null ? e.pb.rootTransform : e.pb.transform));
+            var candidates = physBones.Where(e =>
+            {
+                var r = e.pb.rootTransform != null ? e.pb.rootTransform : e.pb.transform;
+                return r.parent != null && string.IsNullOrEmpty(e.pb.parameter) && e.pb.ignoreTransforms.Count(x => x != null) == 0
+                    && !roots.Contains(r.parent) && r.parent != avatar.transform;
+            });
+            foreach (var g in candidates.GroupBy(e => new { parent = (e.pb.rootTransform != null ? e.pb.rootTransform : e.pb.transform).parent, settings = Settings(e.pb) }).ToList())
+            {
+                var list = g.ToList();
+                if (list.Count < 3) continue;
+                var parent = g.Key.parent;
+                var chains = list.Select(e => e.pb.rootTransform != null ? e.pb.rootTransform : e.pb.transform).ToList();
+                var ignore = new HashSet<Transform>(parent.Cast<Transform>().Where(c => !chains.Contains(c)));
+                var e2 = new PBEntry { pb = list[0].pb, path = RelPath(avatar.transform, parent) + " (" + list.Count + " strands)", groupRoot = parent };
+                e2.key = "pbgroup:" + RelPath(avatar.transform, parent) + "#" + g.Key.settings.GetHashCode();
+                e2.members.AddRange(list.Select(x => x.pb));
+                e2.groupChains.AddRange(chains);
+                e2.transforms = CountChain(parent, ignore, weights, ref e2.weight) + (HasEndpoint(e2.pb) ? Leaves(parent, ignore) : 0);
+                foreach (var x in list) e2.colliders.UnionWith(x.colliders);
+                e2.checks = e2.transforms * e2.colliders.Count;
+                FindThinning(e2, parent, ignore, HasEndpoint(e2.pb));
+                foreach (var x in list) physBones.Remove(x);
+                physBones.Add(e2);
             }
         }
 
-        static void FindThinning(PBEntry e, Transform root, HashSet<Transform> ignore)
+        static string Settings(VRCPhysBone pb)
+        {
+            System.Func<float, string> f = x => Mathf.Round(x * 20f).ToString();
+            return pb.integrationType + "|" + f(pb.pull) + "|" + f(pb.spring) + "|" + f(pb.stiffness) + "|" + f(pb.gravity) + "|" + f(pb.immobile)
+                + "|" + f(pb.radius * 100f) + "|" + pb.allowGrabbing + "|" + pb.allowPosing + "|" + string.Join(",", pb.colliders.Where(c => c != null).Select(c => c.GetInstanceID().ToString()).OrderBy(s => s).ToArray());
+        }
+
+        static bool HasEndpoint(VRCPhysBone pb) { return pb.endpointPosition != Vector3.zero; }
+
+        static int Leaves(Transform t, HashSet<Transform> ignore)
+        {
+            if (ignore.Contains(t)) return 0;
+            int n = 0;
+            bool hasChild = false;
+            foreach (Transform c in t) if (!ignore.Contains(c)) { hasChild = true; n += Leaves(c, ignore); }
+            return hasChild ? n : 1;
+        }
+
+        static void FindThinning(PBEntry e, Transform root, HashSet<Transform> ignore, bool endpoints)
         {
             var branch = root;
             while (true)
@@ -474,7 +536,7 @@ namespace QuestKit
                 for (int i = 1; i < kids.Count; i += 2)
                 {
                     e.thinIgnored.Add(kids[i]);
-                    e.thinTransforms -= CountChain(kids[i], ignore, none, ref dummy);
+                    e.thinTransforms -= CountChain(kids[i], ignore, none, ref dummy) + (endpoints ? Leaves(kids[i], ignore) : 0);
                     var lines = new List<List<Transform>> { Line(kids[i - 1], ignore) };
                     if (i + 1 < kids.Count) lines.Add(Line(kids[i + 1], ignore));
                     foreach (var t in kids[i].GetComponentsInChildren<Transform>(true))
@@ -637,12 +699,13 @@ namespace QuestKit
             string v = null;
             if (data != null && data.TryGet("opt:removeShapes", out v)) removeShapes = v == "1";
             if (data != null && data.TryGet("opt:removeBones", out v)) removeBones = v == "1";
+            if (data != null && data.TryGet("opt:keepEdits", out v)) keepEdits = v == "1";
         }
 
         // Called after PhysBone choices change, since kept PhysBones need their bones.
         public void FindUnusedBones()
         {
-            unusedBones = Cleanup.UnusedBones(avatar, scan, physBones.Where(p => p.keep).Select(p => p.pb));
+            unusedBones = Cleanup.UnusedBones(avatar, scan, physBones.Where(p => p.keep).SelectMany(p => p.Members));
         }
 
         // Leaves renderers out of the build entirely. The triangle budget and merges are worked out
@@ -665,7 +728,8 @@ namespace QuestKit
                 if (g.baseRenderer != null && set.Contains(g.baseRenderer)) g.baseRenderer = g.members.FirstOrDefault();
             }
             merges.RemoveAll(g => g.members.Count < 2 || g.baseRenderer == null);
-            totalTris = renderers.Where(i => !(i.r is ParticleSystemRenderer)).Sum(i => i.tris);
+            totalTris = renderers.Where(i => !(i.r is ParticleSystemRenderer) && !i.neverVisible).Sum(i => i.tris);
+            ComputeRatios();
         }
 
         public RendererInfo Info(Renderer r)
@@ -706,7 +770,7 @@ namespace QuestKit
             }
             string rv = null, tv = null;
             reduceUserSet = data != null && data.TryGet("opt:reduce", out rv);
-            totalTris = renderers.Where(i => !(i.r is ParticleSystemRenderer)).Sum(i => i.tris);
+            totalTris = renderers.Where(i => !(i.r is ParticleSystemRenderer) && !i.neverVisible).Sum(i => i.tris);
             int rankTris = (int)Mathf.Min(QuestLimits.Limit(Stat.Triangles, target), float.MaxValue);
             reduce = reduceUserSet ? rv == "1" : target != Rank.VeryPoor && totalTris > rankTris;
             int savedTarget;
@@ -735,7 +799,12 @@ namespace QuestKit
             else if ((e.transparent || e.cutout) && e.clearFraction > 0.05f)
             {
                 string kind = e.cutout ? "cutout" : "see-through";
-                if (e.emissive || e.brightness > 0.6f)
+                if (e.cutout && !e.transparent && e.clearFraction <= 0.5f)
+                {
+                    e.recommended = MatMode.ToonStandard;
+                    e.reason = "Mostly solid cutout part (face, fur, lace): Quest can't cut out pixels, so the edges turn solid. Additive or Multiply would make the whole surface see-through. Check it";
+                }
+                else if (e.emissive || e.brightness > 0.6f)
                 {
                     e.recommended = MatMode.Additive;
                     e.reason = "Bright " + kind + " part (glow, highlight): Additive adds its light on top. Quest has no alpha blending";
@@ -770,6 +839,8 @@ namespace QuestKit
             string v = null;
             e.userSet = data != null && data.TryGet(e.key, out v) && System.Enum.IsDefined(typeof(MatMode), v);
             e.mode = e.userSet ? (MatMode)System.Enum.Parse(typeof(MatMode), data.entries.First(x => x.key == e.key).value) : e.recommended;
+            string shader;
+            if (data != null && data.TryGet(e.key + "|shader", out shader)) e.customShader = shader;
         }
 
         void RecommendComponents()
@@ -810,6 +881,38 @@ namespace QuestKit
             }
             AssignColliders(physBones.Where(x => x.keep).ToList(), capC, capK);
             FindUnusedBones();
+        }
+
+        public List<string> EnforceHardCaps()
+        {
+            var notes = new List<string>();
+            int capPB = (int)QuestLimits.Limit(Stat.PhysBones, target);
+            int capT = (int)QuestLimits.Limit(Stat.PhysBoneTransforms, target);
+            var kept = physBones.Where(e => e.keep).ToList();
+            if (kept.Count > capPB || kept.Sum(e => e.Transforms) > capT)
+            {
+                var all = physBones;
+                physBones = kept;
+                var chosen = new HashSet<PBEntry>(PickPhysBones(capPB, capT));
+                physBones = all;
+                foreach (var e in kept)
+                {
+                    e.keep = chosen.Contains(e);
+                    if (e.keep) e.thin = e.recommendedThin;
+                    else notes.Add("PhysBone " + e.path + " left out: Quest drops every PhysBone past " + capPB + " components / " + capT + " transforms");
+                }
+                AssignColliders(physBones.Where(x => x.keep).ToList(),
+                    (int)QuestLimits.Limit(Stat.PhysBoneColliders, target), (int)QuestLimits.Limit(Stat.CollisionChecks, target));
+                FindUnusedBones();
+            }
+            int capC = (int)QuestLimits.Limit(Stat.Contacts, target);
+            var keptContacts = contacts.Where(c => c.keep).OrderByDescending(c => c.priority).ToList();
+            foreach (var c in keptContacts.Skip(capC))
+            {
+                c.keep = false;
+                notes.Add("Contact " + c.path + " left out: Quest drops every contact past " + capC);
+            }
+            return notes;
         }
 
         // Collision checks are the scarce part. First every PhysBone gets its most useful collider
@@ -1050,16 +1153,18 @@ namespace QuestKit
         // count more, so faces keep their detail while clothing gives up the most.
         public void ComputeRatios()
         {
-            var live = renderers.Where(i => !(i.r is ParticleSystemRenderer) && i.tris > 0).ToList();
-            foreach (var i in live) i.ratio = 1f;
-            if (!reduce || triTarget >= totalTris) return;
+            foreach (var i in renderers) i.ratio = 1f;
+            var live = renderers.Where(i => !(i.r is ParticleSystemRenderer) && i.tris > 0 && !i.layered && !i.neverVisible).ToList();
+            int fixedTris = renderers.Where(i => !(i.r is ParticleSystemRenderer) && i.layered && !i.neverVisible).Sum(i => i.tris);
+            int target = triTarget - fixedTris;
+            if (!reduce || target >= live.Sum(i => i.tris)) return;
             System.Func<RendererInfo, float> weight = i => 1f + 3f * i.headShare;
             float lo = 0, hi = 100;
             for (int it = 0; it < 40; it++)
             {
                 float k = (lo + hi) / 2;
                 float sum = live.Sum(i => i.tris * Mathf.Clamp(k * weight(i), 0.05f, 1f));
-                if (sum > triTarget) hi = k; else lo = k;
+                if (sum > target) hi = k; else lo = k;
             }
             foreach (var i in live) i.ratio = Mathf.Clamp(lo * weight(i), 0.05f, 1f);
         }
@@ -1125,7 +1230,9 @@ namespace QuestKit
             data.Set("opt:triTarget", triTarget.ToString());
             data.Set("opt:removeShapes", removeShapes ? "1" : "0");
             data.Set("opt:removeBones", removeBones ? "1" : "0");
+            data.Set("opt:keepEdits", keepEdits ? "1" : "0");
             foreach (var e in materials) if (e.userSet) data.Set(e.key, e.mode.ToString());
+            foreach (var e in materials) if (e.mode == MatMode.Custom && !string.IsNullOrEmpty(e.customShader)) data.Set(e.key + "|shader", e.customShader);
             foreach (var e in textures) if (e.userSize > 0) data.Set(e.key, e.userSize.ToString());
             foreach (var e in physBones) if (e.userSet) data.Set(e.key, !e.keep ? "0" : e.thin ? "thin" : "1");
             foreach (var e in contacts) if (e.userSet) data.Set(e.key, e.keep ? "1" : "0");
@@ -1156,6 +1263,7 @@ namespace QuestKit
         public HashSet<string> allShapesPaths = new HashSet<string>();
         public HashSet<string> animatedPaths = new HashSet<string>();
         public bool allShapesUsed;
+        public HashSet<string> toolStrings = new HashSet<string>();
         readonly HashSet<string> animatedMaterialProps = new HashSet<string>();
         public List<string> warnings = new List<string>();
 
@@ -1188,8 +1296,7 @@ namespace QuestKit
                 var typeName = c.GetType().Name;
                 var ns = c.GetType().Namespace ?? "";
                 bool toolComponent = ns.StartsWith("nadena") || ns.StartsWith("VF");
-                // VRCFury names shape keys in its own data; keep every key rather than guess.
-                if (ns.StartsWith("VF")) allShapesUsed = true;
+                bool vrcFury = ns.StartsWith("VF");
                 string prefix = "";
                 var so = new SerializedObject(c);
                 if (typeName.Contains("MergeAnimator"))
@@ -1200,9 +1307,19 @@ namespace QuestKit
                         prefix = rel != null && !string.IsNullOrEmpty(rel.stringValue) ? rel.stringValue : QuestPlan.RelPath(root, c.transform);
                 }
 
+                bool shapeChanger = toolComponent && typeName.Contains("ShapeChanger");
+                var changedShapes = new HashSet<string>();
+                var changedPaths = new HashSet<string>();
                 var it = so.GetIterator();
                 while (it.Next(true))
                 {
+                    if (vrcFury && it.propertyType == SerializedPropertyType.String && !string.IsNullOrEmpty(it.stringValue))
+                        toolStrings.Add(it.stringValue);
+                    if (shapeChanger && it.propertyType == SerializedPropertyType.String && it.name == "ShapeName")
+                    {
+                        if (!string.IsNullOrEmpty(it.stringValue)) changedShapes.Add(it.stringValue);
+                        continue;
+                    }
                     if (it.propertyType == SerializedPropertyType.ObjectReference && it.objectReferenceValue != null)
                     {
                         var o = it.objectReferenceValue;
@@ -1211,14 +1328,24 @@ namespace QuestKit
                         else if (toolComponent && (o is GameObject || o is Renderer))
                         {
                             var t = o is GameObject ? ((GameObject)o).transform : ((Component)o).transform;
-                            if (t.IsChildOf(root) && t != root) AddToolTarget(typeName, QuestPlan.RelPath(root, t));
+                            if (t.IsChildOf(root) && t != root)
+                            {
+                                if (shapeChanger) changedPaths.Add(QuestPlan.RelPath(root, t)); else AddToolTarget(typeName, QuestPlan.RelPath(root, t));
+                            }
                         }
                     }
                     else if (toolComponent && it.propertyType == SerializedPropertyType.String && it.name == "referencePath"
                              && !string.IsNullOrEmpty(it.stringValue) && !it.propertyPath.Contains("relativePathRoot"))
                     {
-                        AddToolTarget(typeName, it.stringValue);
+                        if (shapeChanger) changedPaths.Add(it.stringValue); else AddToolTarget(typeName, it.stringValue);
                     }
+                }
+                foreach (var path in changedPaths)
+                {
+                    blendShapePaths.Add(path);
+                    HashSet<string> names;
+                    if (!shapeNames.TryGetValue(path, out names)) shapeNames[path] = names = new HashSet<string>();
+                    names.UnionWith(changedShapes);
                 }
             }
         }

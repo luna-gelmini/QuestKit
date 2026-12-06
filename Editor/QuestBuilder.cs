@@ -9,14 +9,23 @@ namespace QuestKit
 {
     public static class QuestBuilder
     {
-        public static GameObject Build(QuestPlan plan)
+        public static GameObject Build(QuestPlan plan, System.Action<GameObject> afterBuild = null)
         {
             var src = plan.avatar;
+            mergedChains.Clear();
+            plan.lastNotes = plan.EnforceHardCaps();
+            foreach (var n in plan.lastNotes) Debug.LogWarning("Quest Kit: " + n);
             string folder = FolderFor(plan.outputName);
             Directory.CreateDirectory(folder + "/Meshes");
 
             var old = src.scene.GetRootGameObjects().FirstOrDefault(g => g.name == plan.outputName && g != src);
             Vector3 pos = old != null ? old.transform.position : src.transform.position + src.transform.right * 1.5f;
+            if (old == null)
+            {
+                var others = src.scene.GetRootGameObjects().Where(g => g != src && g.GetComponent<Animator>() != null).ToList();
+                while (others.Any(g => Vector3.Distance(g.transform.position, pos) < 0.5f)) pos += src.transform.right * 1.5f;
+            }
+            var edits = plan.keepEdits ? Edits.Record(old, folder) : new List<Edits.Edit>();
             if (old != null) Undo.DestroyObjectImmediate(old);
 
             var copy = Object.Instantiate(src, pos, src.transform.rotation);
@@ -42,15 +51,26 @@ namespace QuestKit
                         Object.DestroyImmediate(c);
                         if (psr != null) Object.DestroyImmediate(psr);
                     }
-                    else Object.DestroyImmediate(c);
+                    else DestroyWithDependents(c);
                 }
 
                 var keptColliders = new HashSet<Component>();
                 foreach (var e in plan.physBones)
                 {
-                    var pb = map.Get(e.pb) as VRCPhysBone;
-                    if (pb == null) continue;
-                    if (!e.keep) { Object.DestroyImmediate(pb); continue; }
+                    VRCPhysBone pb;
+                    if (e.groupRoot != null)
+                    {
+                        var memberCopies = e.members.Select(m => map.Get(m) as VRCPhysBone).Where(m => m != null).ToList();
+                        pb = e.keep && memberCopies.Count > 0 ? MergeStrands(e, memberCopies, map) : null;
+                        foreach (var m in memberCopies) Object.DestroyImmediate(m);
+                        if (pb == null) continue;
+                    }
+                    else
+                    {
+                        pb = map.Get(e.pb) as VRCPhysBone;
+                        if (pb == null) continue;
+                        if (!e.keep) { Object.DestroyImmediate(pb); continue; }
+                    }
                     if (e.thin) Thin(e, pb, map);
                     if (e.trimColliders)
                     {
@@ -131,24 +151,40 @@ namespace QuestKit
                 Progress("Reducing triangles", 0.55f);
                 int before = 0, after = 0;
                 var opt = new Decimator.Options { protectedShapes = plan.protectedShapes, maxError = plan.reduceTolerance };
+                var removed = new HashSet<Component>(plan.components.Where(c => c.remove).Select(c => c.c));
+                int holesAvoided = 0;
                 foreach (var info in plan.renderers)
                 {
-                    if (info.ratio >= 0.999f) continue;
+                    if (info.ratio >= 0.999f || info.neverVisible || removed.Contains(info.r)) continue;
                     var r = map.Get(info.r) as Renderer;
                     if (r == null) continue;
                     var smr = r as SkinnedMeshRenderer;
                     var mf = r.GetComponent<MeshFilter>();
                     var mesh = smr != null ? smr.sharedMesh : mf != null ? mf.sharedMesh : null;
                     if (mesh == null) continue;
-                    opt.ratio = info.ratio;
-                    int b, a;
-                    var nm = Decimator.Simplify(mesh, opt, out b, out a);
+                    int b = 0, a = 0;
+                    Mesh nm = null;
+                    int openBefore = OpenEdges(mesh);
+                    float ratio = info.ratio;
+                    for (int attempt = 0; attempt < 4 && ratio < 0.999f; attempt++)
+                    {
+                        opt.ratio = ratio;
+                        if (nm != null) Object.DestroyImmediate(nm);
+                        nm = Decimator.Simplify(mesh, opt, out b, out a);
+                        if (nm == null || OpenEdges(nm) <= openBefore * 1.1f + 8) break;
+                        holesAvoided++;
+                        ratio = (1f + ratio) * 0.5f;
+                        if (attempt == 3) { Object.DestroyImmediate(nm); nm = null; b = a = 0; }
+                    }
                     before += b; after += a;
                     if (nm == null) continue;
                     if (smr != null) smr.sharedMesh = nm; else mf.sharedMesh = nm;
                 }
-                plan.lastReduction = before + " → " + after;
+                plan.lastReduction = before + " → " + after + (holesAvoided > 0 ? " (eased off " + holesAvoided + "x to avoid holes)" : "");
             }
+
+            Progress("Separating layers", 0.62f);
+            plan.lastLayers = Layers.Separate(copy);
 
             Progress("Merging meshes", 0.65f);
             var mergedPaths = new Dictionary<string, string>();
@@ -210,6 +246,7 @@ namespace QuestKit
                 var mf = r.GetComponent<MeshFilter>();
                 var mesh = smr != null ? smr.sharedMesh : mf != null ? mf.sharedMesh : null;
                 if (mesh == null || AssetDatabase.Contains(mesh)) continue;
+                if (r.sharedMaterials.All(m => m != null && UsesUV0Only(m.shader))) StripExtraVertexData(mesh);
                 var path = AssetDatabase.GenerateUniqueAssetPath(folder + "/Meshes/" + Safe(QuestPlan.RelPath(copy.transform, r.transform)) + ".asset");
                 AssetDatabase.CreateAsset(mesh, path);
             }
@@ -220,12 +257,90 @@ namespace QuestKit
                 var used = plan.textures.Where(x => x.used).ToList();
                 TextureBackup.Save(folder, used.Select(x => x.tex));
                 foreach (var t in used) TextureUtil.SetAndroidSize(t.tex, t.size);
+                var detail = DetailTextures(copy).Where(x => !used.Any(u => u.tex == x)).ToList();
+                TextureBackup.Save(folder, detail);
+                foreach (var x in detail) TextureUtil.SetAndroidSize(x, Mathf.Min(512, TextureUtil.SourceSize(x)));
             }
 
             AssetDatabase.SaveAssets();
             EditorUtility.ClearProgressBar();
+            if (afterBuild != null) afterBuild(copy);
+            IgnoreNewChildren();
+            if (edits.Count > 0)
+            {
+                var failed = new List<string>();
+                plan.lastEdits = Edits.Apply(copy, edits, failed);
+                foreach (var f in failed) plan.lastNotes.Add("Could not re-apply your edit: " + f);
+            }
+            else plan.lastEdits = 0;
+            Edits.SaveSnapshot(copy, folder);
+            Report.Save(plan, copy, folder);
             Selection.activeGameObject = copy;
             return copy;
+        }
+
+        static Texture EmissionMask(Material m)
+        {
+            foreach (var prop in new[] { "_EmissionBlendMask", "_EmissionMask" })
+                if (m.HasProperty(prop) && m.GetTexture(prop) != null) return m.GetTexture(prop);
+            return null;
+        }
+
+        static IEnumerable<Texture> DetailTextures(GameObject copy)
+        {
+            var seen = new HashSet<Texture>();
+            foreach (var r in copy.GetComponentsInChildren<Renderer>(true))
+                foreach (var m in r.sharedMaterials)
+                {
+                    if (m == null || !QuestPlan.IsQuestShader(m.shader)) continue;
+                    foreach (var prop in new[] { "_BumpMap", "_MatCap" })
+                    {
+                        var x = m.HasProperty(prop) ? m.GetTexture(prop) : null;
+                        if (x != null && AssetDatabase.Contains(x) && seen.Add(x)) yield return x;
+                    }
+                }
+        }
+
+        static void DestroyWithDependents(Component c)
+        {
+            if (c == null) return;
+            var type = c.GetType();
+            foreach (var other in c.GetComponents<Component>())
+            {
+                if (other == null || other == c) continue;
+                var needs = other.GetType().GetCustomAttributes(typeof(RequireComponent), true).Cast<RequireComponent>();
+                if (needs.Any(r => (r.m_Type0 != null && r.m_Type0.IsAssignableFrom(type)) || (r.m_Type1 != null && r.m_Type1.IsAssignableFrom(type)) || (r.m_Type2 != null && r.m_Type2.IsAssignableFrom(type))))
+                    DestroyWithDependents(other);
+            }
+            Object.DestroyImmediate(c);
+        }
+
+        static readonly Dictionary<VRCPhysBone, HashSet<Transform>> mergedChains = new Dictionary<VRCPhysBone, HashSet<Transform>>();
+
+        static void IgnoreNewChildren()
+        {
+            foreach (var kv in mergedChains)
+            {
+                var pb = kv.Key;
+                if (pb == null || pb.rootTransform == null) continue;
+                foreach (Transform c in pb.rootTransform)
+                    if (!kv.Value.Contains(c) && !pb.ignoreTransforms.Contains(c)) pb.ignoreTransforms.Add(c);
+            }
+            mergedChains.Clear();
+        }
+
+        static VRCPhysBone MergeStrands(PBEntry e, List<VRCPhysBone> memberCopies, ObjectMap map)
+        {
+            var parent = map.Get(e.groupRoot) as Transform;
+            if (parent == null) return null;
+            var pb = parent.gameObject.AddComponent<VRCPhysBone>();
+            EditorUtility.CopySerialized(memberCopies[0], pb);
+            var chains = new HashSet<Transform>(e.groupChains.Select(c => map.Get(c) as Transform).Where(c => c != null));
+            pb.rootTransform = parent;
+            pb.ignoreTransforms = parent.Cast<Transform>().Where(c => !chains.Contains(c)).ToList();
+            mergedChains[pb] = chains;
+            pb.colliders = memberCopies.SelectMany(m => m.colliders).Where(c => c != null).Distinct().ToList();
+            return pb;
         }
 
         // Thinned chains leave the simulation and copy the local rotation of the chains beside them.
@@ -257,6 +372,36 @@ namespace QuestKit
         // Builds the Quest copy as an LZMA Android asset bundle, the way VRChat packs uploads, and
         // returns its size in bytes. Modular Avatar and VRCFury don't run here, so their additions
         // aren't counted.
+        public static GameObject FitToSize(QuestPlan plan, float targetMB, List<string> log)
+        {
+            GameObject copy = null;
+            for (int attempt = 1; attempt <= 5; attempt++)
+            {
+                copy = Build(plan);
+                long bytes = MeasureAndroid(copy);
+                if (bytes <= 0) { log.Add("Android build failed, see the Console"); break; }
+                float mb = bytes / (1024f * 1024f);
+                Report.SetMeasured(FolderFor(plan.outputName), mb);
+                log.Add("Try " + attempt + ": texture budget " + plan.textureBudgetMB.ToString("0.0") + " MB, "
+                    + (plan.reduce ? plan.triTarget + " triangles" : "no reduction") + " -> " + mb.ToString("0.00") + " MB");
+                if (mb <= targetMB) return copy;
+                float f = targetMB / mb * 0.95f;
+                if (plan.textureBudgetMB > 4f)
+                {
+                    plan.textureBudgetMB = Mathf.Max(4f, plan.textureBudgetMB * f);
+                    plan.FitTextures();
+                }
+                else
+                {
+                    plan.reduce = true;
+                    plan.reduceUserSet = true;
+                    plan.triTarget = Mathf.RoundToInt(Mathf.Min(plan.triTarget > 0 ? plan.triTarget : plan.totalTris, plan.totalTris) * Mathf.Max(0.5f, f));
+                    plan.ComputeRatios();
+                }
+            }
+            return copy;
+        }
+
         public static long MeasureAndroid(GameObject quest)
         {
             string folder = "Assets/QuestKit/Generated";
@@ -265,7 +410,7 @@ namespace QuestKit
             var outDir = "Temp/QuestKitMeasure";
             try
             {
-                EditorUtility.DisplayProgressBar("Quest Planner", "Building an Android bundle (first time can take a while)", 0.5f);
+                EditorUtility.DisplayProgressBar("Quest Kit", "Building an Android bundle (first time can take a while)", 0.5f);
                 CopyVrcDefinesToAndroid();
                 PrefabUtility.SaveAsPrefabAsset(quest, prefabPath);
                 if (Directory.Exists(outDir)) Directory.Delete(outDir, true);
@@ -296,7 +441,7 @@ namespace QuestKit
 
         static void Progress(string what, float f)
         {
-            EditorUtility.DisplayProgressBar("Quest Planner", what, f);
+            EditorUtility.DisplayProgressBar("Quest Kit", what, f);
         }
 
         // One folder per output, so builds of different copies (Quest, PS1) never overwrite each other.
@@ -335,19 +480,44 @@ namespace QuestKit
                     {
                         int w, h;
                         var px = TextureUtil.ReadSource(e.MainOrBaked, out w, out h);
-                        Color glow = add && e.emissive && m.HasProperty("_EmissionColor") ? m.GetColor("_EmissionColor") : Color.black;
+                        Color glow = add && e.emissive ? EmissionColorFor(m) : Color.black;
+                        float cutoff = e.cutout && !e.transparent && m.HasProperty("_Cutoff") ? m.GetFloat("_Cutoff") : -1f;
+                        Color[] glowMap = null;
+                        var glowTex = e.emissionTex != null ? e.emissionTex : EmissionMask(m);
+                        if (add && e.emissive && glowTex != null)
+                        {
+                            int gw, gh;
+                            glowMap = TextureUtil.ReadSource(glowTex, out gw, out gh);
+                            if (gw != w || gh != h) { glowMap = null; glow = Color.black; }
+                        }
                         for (int i = 0; i < px.Length; i++)
                         {
                             var c = px[i] * tint;
                             float a = px[i].a * tint.a;
+                            if (cutoff >= 0) a = a >= cutoff ? 1f : 0f;
+                            if (glowMap != null) c = Color.black;
+                            var g = glow * (glowMap != null ? glowMap[i].grayscale : 0.5f) * a;
                             px[i] = add
-                                ? new Color(Mathf.Clamp01(c.r * a + glow.r * a * 0.5f), Mathf.Clamp01(c.g * a + glow.g * a * 0.5f), Mathf.Clamp01(c.b * a + glow.b * a * 0.5f), 1)
+                                ? new Color(Mathf.Clamp01(c.r * a + g.r), Mathf.Clamp01(c.g * a + g.g), Mathf.Clamp01(c.b * a + g.b), 1)
                                 : new Color(Mathf.Lerp(1, c.r, a), Mathf.Lerp(1, c.g, a), Mathf.Lerp(1, c.b, a), 1);
                         }
                         var baked = TextureUtil.WritePng(px, w, h, folder + "/" + QuestBuilder.Safe(m.name) + suffix + ".png");
                         TextureUtil.SetAndroidSize(baked, size);
                         q.SetTexture("_MainTex", baked);
                     }
+                    break;
+                }
+                case MatMode.Custom:
+                {
+                    var shader = string.IsNullOrEmpty(e.customShader) ? null : Shader.Find(e.customShader);
+                    q = new Material(shader != null ? shader : Shader.Find("VRChat/Mobile/Toon Standard"));
+                    suffix = "_Custom";
+                    q.CopyPropertiesFromMaterial(m);
+                    if (q.HasProperty("_MainTex")) q.SetTexture("_MainTex", e.MainOrBaked);
+                    if (q.HasProperty("_Color")) q.SetColor("_Color", new Color(tint.r, tint.g, tint.b, 1));
+                    if (q.HasProperty("_EmissionMap") && e.emissive) q.SetTexture("_EmissionMap", e.emissionTex != null ? e.emissionTex : EmissionMask(m));
+                    if (q.HasProperty("_EmissionColor")) q.SetColor("_EmissionColor", e.emissive ? EmissionColorFor(m) : Color.black);
+                    q.renderQueue = -1;
                     break;
                 }
                 case MatMode.ToonLit:
@@ -380,7 +550,7 @@ namespace QuestKit
                     if (m.HasProperty("_Cull")) q.SetFloat("_Culling", m.GetFloat("_Cull"));
                     if (e.emissive)
                     {
-                        q.SetTexture("_EmissionMap", e.emissionTex != null ? e.emissionTex : e.mainTex);
+                        q.SetTexture("_EmissionMap", e.emissionTex != null ? e.emissionTex : EmissionMask(m));
                         q.SetColor("_EmissionColor", EmissionColorFor(m));
                         q.SetFloat("_EmissionStrength", 1f);
                     }
@@ -414,18 +584,79 @@ namespace QuestKit
             if (!m.HasProperty("_EmissionColor")) return Color.black;
             var glow = m.GetColor("_EmissionColor");
             if (m.HasProperty("_EmissionBlend")) glow *= m.GetFloat("_EmissionBlend");
+            if (m.HasProperty("_EnableEmission") && m.HasProperty("_EmissionStrength")) glow *= m.GetFloat("_EmissionStrength");
             return new Color(glow.r, glow.g, glow.b, 1);
         }
 
         // Follows lilToon's shadow settings: off means flat lighting, a wide blur means soft shading.
         public static string RampFor(Material m)
         {
+            var kind = SkinKind(m);
+            if (kind == 2) return "ShadowRampFlat";
+            if (kind == 1) return "ShadowRampRealisticVerySoft";
             if (m.HasProperty("_UseShadow"))
             {
                 if (m.GetFloat("_UseShadow") < 0.5f) return "ShadowRampFlat";
                 if (m.HasProperty("_ShadowBlur") && m.GetFloat("_ShadowBlur") >= 0.3f) return "ShadowRampRealisticVerySoft";
             }
             return "ShadowRampToon2Band";
+        }
+
+        static bool UsesUV0Only(Shader s)
+        {
+            return s != null && s.name.StartsWith("VRChat/Mobile/") && !s.name.Contains("Particles");
+        }
+
+        static void StripExtraVertexData(Mesh mesh)
+        {
+            var none = new List<Vector2>();
+            for (int c = 1; c < 8; c++) if (mesh.HasVertexAttribute((UnityEngine.Rendering.VertexAttribute)((int)UnityEngine.Rendering.VertexAttribute.TexCoord0 + c))) mesh.SetUVs(c, none);
+            if (mesh.HasVertexAttribute(UnityEngine.Rendering.VertexAttribute.Color)) mesh.colors = new Color[0];
+        }
+
+        public static int OpenEdges(Mesh mesh)
+        {
+            var v = mesh.vertices;
+            float cell = Mathf.Max(1e-9f, mesh.bounds.size.magnitude * 1e-5f);
+            var id = new Dictionary<Vector3Int, int>();
+            var weld = new int[v.Length];
+            for (int i = 0; i < v.Length; i++)
+            {
+                var k = new Vector3Int(Mathf.RoundToInt(v[i].x / cell), Mathf.RoundToInt(v[i].y / cell), Mathf.RoundToInt(v[i].z / cell));
+                int w;
+                if (!id.TryGetValue(k, out w)) id[k] = w = id.Count;
+                weld[i] = w;
+            }
+            var edges = new Dictionary<long, int>();
+            for (int s = 0; s < mesh.subMeshCount; s++)
+            {
+                if (mesh.GetTopology(s) != MeshTopology.Triangles) continue;
+                var idx = mesh.GetIndices(s);
+                for (int i = 0; i + 2 < idx.Length; i += 3)
+                    for (int e = 0; e < 3; e++)
+                    {
+                        int x = weld[idx[i + e]], y = weld[idx[i + (e + 1) % 3]];
+                        if (x == y) continue;
+                        long key = x < y ? ((long)x << 32) | (uint)y : ((long)y << 32) | (uint)x;
+                        int c;
+                        edges.TryGetValue(key, out c);
+                        edges[key] = c + 1;
+                    }
+            }
+            return edges.Values.Count(c => c == 1);
+        }
+
+        static readonly string[] FaceWords = { "face", "kao", "顔" };
+        static readonly string[] SkinWords = { "skin", "body", "hada", "肌", "体" };
+
+        public static int SkinKind(Material m)
+        {
+            var n = m.name.ToLowerInvariant();
+            var tex = QuestPlan.MainTexture(m);
+            var tn = tex != null ? tex.name.ToLowerInvariant() : "";
+            if (FaceWords.Any(w => n.Contains(w) || tn.Contains(w))) return 2;
+            if (SkinWords.Any(w => n.Contains(w) || tn.Contains(w))) return 1;
+            return 0;
         }
 
         // ---------------------------------------------------------------- meshes

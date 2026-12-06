@@ -22,7 +22,7 @@ namespace QuestKit
             for (int i = 0; i < mesh.blendShapeCount; i++)
             {
                 var n = mesh.GetBlendShapeName(i);
-                if (anim.protectedShapes.Contains(n) || (used != null && used.Contains(n))) continue;
+                if (anim.protectedShapes.Contains(n) || anim.toolStrings.Contains(n) || (used != null && used.Contains(n))) continue;
                 result.Add(n);
             }
             return result;

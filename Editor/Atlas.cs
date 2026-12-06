@@ -21,11 +21,13 @@ namespace QuestKit
             public bool emissive;
         }
 
-        public static string GroupKey(MatEntry e)
+        public static string GroupKey(QuestPlan plan, MatEntry e)
         {
             var m = e.src;
             float cull = m.HasProperty("_Cull") ? m.GetFloat("_Cull") : 2f;
-            return e.mode + "|" + QuestBuilder.RampFor(m) + "|" + cull;
+            var toggles = e.users.Select(u => plan.renderers.FirstOrDefault(i => i.path == u)).Where(i => i != null)
+                .Select(i => i.signature).Distinct().OrderBy(s => s);
+            return e.mode + "|" + QuestBuilder.RampFor(m) + "|" + cull + "|" + string.Join(";", toggles.ToArray());
         }
 
         public static bool Eligible(MatEntry e, out string why)
@@ -45,7 +47,7 @@ namespace QuestKit
             {
                 string why;
                 if (!plan.atlas || !Eligible(e, out why)) continue;
-                var k = GroupKey(e);
+                var k = GroupKey(plan, e);
                 Group g;
                 if (!groups.TryGetValue(k, out g)) groups[k] = g = new Group { key = k };
                 g.materials.Add(e);
