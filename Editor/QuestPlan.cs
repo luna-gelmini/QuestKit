@@ -9,7 +9,7 @@ using VRC.SDK3.Dynamics.PhysBone.Components;
 
 namespace QuestKit
 {
-    public enum MatMode { Keep, ToonStandard, ToonStandardOutline, ToonLit, MatcapLit, Additive, Multiply, Drop, Custom }
+    public enum MatMode { Keep, ToonStandard, ToonStandardOutline, ToonLit, MatcapLit, Additive, Multiply, Drop, Custom, Hidden }
 
     public class MatEntry
     {
@@ -19,7 +19,7 @@ namespace QuestKit
         public string reason;
         public bool userSet;
         public string customShader;
-        public bool transparent, cutout, emissive;
+        public bool transparent, cutout, emissive, invisible;
         public float clearFraction, brightness;
         public int tris;
         public Texture mainTex, emissionTex;
@@ -421,6 +421,11 @@ namespace QuestKit
                 string sn = m.shader.name;
                 e.transparent = sn.Contains("Transparent") || sn.Contains("Fade") || m.renderQueue >= 2500;
                 e.cutout = !e.transparent && (sn.Contains("Cutout") || m.renderQueue >= 2450);
+                // Fully clipped or fully clear: draws nothing on PC (a slot toggles swap a real material into).
+                bool alphaTest = e.cutout || m.IsKeywordEnabled("_ALPHATEST_ON");
+                float cutoff = m.HasProperty("_Cutoff") ? m.GetFloat("_Cutoff") : 0.5f;
+                float alpha = m.HasProperty("_Color") ? m.GetColor("_Color").a : 1f;
+                e.invisible = (alphaTest && (cutoff >= 0.999f || alpha < cutoff * 0.5f && MainTexture(m) == null)) || (e.transparent && alpha < 0.01f);
                 e.emissive = IsEmissive(m);
                 e.mainTex = MainTexture(m);
                 e.hasExtraMaps = LilLooks.On(m, "_UseBumpMap") && m.GetTexture("_BumpMap") != null
@@ -800,7 +805,8 @@ namespace QuestKit
         void RecommendMaterial(MatEntry e)
         {
             var m = e.src;
-            if (IsQuestShader(m.shader)) { e.recommended = MatMode.Keep; e.reason = "Already a Quest shader"; }
+            if (e.invisible) { e.recommended = MatMode.Hidden; e.reason = "Invisible on PC (fully cut out or clear), usually a slot that toggles swap a material into: stays invisible on Quest"; }
+            else if (IsQuestShader(m.shader)) { e.recommended = MatMode.Keep; e.reason = "Already a Quest shader"; }
             else if ((e.transparent || e.cutout) && e.clearFraction > 0.05f)
             {
                 string kind = e.cutout ? "cutout" : "see-through";
@@ -1041,7 +1047,7 @@ namespace QuestKit
             var used = new HashSet<Texture>();
             foreach (var m in materials)
             {
-                if (m.mode == MatMode.Drop) continue;
+                if (m.mode == MatMode.Drop || m.mode == MatMode.Hidden) continue;
                 if (m.mainTex != null) used.Add(m.mainTex);
                 if (m.emissionTex != null && (m.mode == MatMode.ToonStandard || m.mode == MatMode.ToonStandardOutline || m.mode == MatMode.Keep))
                     used.Add(m.emissionTex);

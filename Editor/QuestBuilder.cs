@@ -101,7 +101,7 @@ namespace QuestKit
             foreach (var e in plan.materials)
             {
                 e.bakedMain = null;
-                if (e.mode == MatMode.Drop || e.mode == MatMode.Keep) continue;
+                if (e.mode == MatMode.Drop || e.mode == MatMode.Keep || e.mode == MatMode.Hidden) continue;
                 var tex = plan.Tex(e.mainTex);
                 e.bakedMain = LilLooks.BakeLayers(e.src, e.mainTex, folder, tex != null ? tex.size : 1024);
             }
@@ -124,6 +124,13 @@ namespace QuestKit
                 var smr = r as SkinnedMeshRenderer;
                 var mf = r.GetComponent<MeshFilter>();
                 var mesh = smr != null ? smr.sharedMesh : (mf != null && !(r is ParticleSystemRenderer) ? mf.sharedMesh : null);
+                // Parts Poiyomi hides by UV tile (often toggles that start off) are cut out: Quest shaders can't hide them.
+                var cut = UdimDiscard.Apply(mesh, mats);
+                if (cut != null)
+                {
+                    if (smr != null) smr.sharedMesh = cut; else mf.sharedMesh = cut;
+                    mesh = cut;
+                }
                 bool strip = plan.stripBlendShapeNormals && mesh != null && mesh.blendShapeCount > 0;
                 if (mesh != null && (keep.Count < mats.Length || strip))
                 {
@@ -458,6 +465,26 @@ namespace QuestKit
 
         // ---------------------------------------------------------------- materials
 
+        // The exact material the build makes, kept in memory, for the live preview.
+        public static Material PreviewMaterial(QuestPlan plan, MatEntry e)
+        {
+            if (e.mode == MatMode.Drop || e.mode == MatMode.Hidden) return null;
+            if (e.mode == MatMode.Keep) return e.src;
+            var wasBaked = e.bakedMain;
+            TextureUtil.InMemory = true;
+            try
+            {
+                var tex = plan.Tex(e.mainTex);
+                e.bakedMain = LilLooks.BakeLayers(e.src, e.mainTex, "Assets/_QuestKitPreview", tex != null ? tex.size : 1024);
+                return MakeMaterial(plan, e, "Assets/_QuestKitPreview");
+            }
+            finally
+            {
+                TextureUtil.InMemory = false;
+                e.bakedMain = wasBaked;
+            }
+        }
+
         static Material MakeMaterial(QuestPlan plan, MatEntry e, string folder)
         {
             if (e.mode == MatMode.Keep) return e.src;
@@ -470,6 +497,17 @@ namespace QuestKit
 
             switch (e.mode)
             {
+                case MatMode.Hidden:
+                {
+                    // Additive over black adds nothing: the surface stays invisible, the slot stays for toggles.
+                    q = new Material(Shader.Find("VRChat/Mobile/Particles/Additive"));
+                    suffix = "_Hidden";
+                    var black = new Color[16];
+                    for (int i = 0; i < black.Length; i++) black[i] = Color.black;
+                    var bt = TextureUtil.WritePng(black, 4, 4, folder + "/Hidden_black.png");
+                    q.SetTexture("_MainTex", bt);
+                    break;
+                }
                 case MatMode.Additive:
                 case MatMode.Multiply:
                 {
@@ -564,6 +602,7 @@ namespace QuestKit
                 }
             }
             q.name = m.name + suffix;
+            if (TextureUtil.InMemory) { q.hideFlags = HideFlags.HideAndDontSave; return q; }
             var path = folder + "/" + Safe(q.name) + ".mat";
             var existing = AssetDatabase.LoadAssetAtPath<Material>(path);
             if (existing != null)

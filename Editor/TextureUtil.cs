@@ -77,8 +77,19 @@ namespace QuestKit
             return scaled;
         }
 
+        // Set by the live preview: textures stay in memory and nothing is written or reimported,
+        // so the preview runs the exact same material code as the build.
+        public static bool InMemory;
+
         public static Texture2D WritePng(Color[] px, int w, int h, string assetPath)
         {
+            if (InMemory)
+            {
+                var mt = new Texture2D(w, h, TextureFormat.RGBA32, true, false) { hideFlags = HideFlags.HideAndDontSave, name = Path.GetFileNameWithoutExtension(assetPath) };
+                mt.SetPixels(px);
+                mt.Apply(true);
+                return mt;
+            }
             var t = new Texture2D(w, h, TextureFormat.RGBA32, false, false);
             t.SetPixels(px);
             t.Apply();
@@ -92,6 +103,7 @@ namespace QuestKit
         // Quest-only size: the PC build keeps the original texture.
         public static void SetAndroidSize(Texture tex, int size)
         {
+            if (InMemory || tex == null) return;
             var ti = AssetImporter.GetAtPath(AssetDatabase.GetAssetPath(tex)) as TextureImporter;
             if (ti == null) return;
             var ps = ti.GetPlatformTextureSettings("Android");

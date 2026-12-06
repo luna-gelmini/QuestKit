@@ -30,7 +30,7 @@ namespace QuestKit
         static readonly string[] MatModeNames =
         {
             "Keep as is", "Toon Standard", "Toon Standard (Outline)", "Toon Lit", "MatCap Lit",
-            "Additive (glow)", "Multiply (darken)", "Drop", "Other shader..."
+            "Additive (glow)", "Multiply (darken)", "Drop", "Other shader...", "Invisible"
         };
         static string[] questShaders;
 
