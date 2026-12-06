@@ -18,7 +18,7 @@ namespace QuestKit
             public Matrix4x4 matrix;
             public Material[] src;
             public Vector3[] subCenter;
-            public bool hidden;
+            public bool hidden, sps;
             public Mesh reduced;
             public float reducedRatio = 1f, wantRatio = 1f;
             public Mesh Draw { get { return reduced != null ? reduced : mesh; } }
@@ -249,7 +249,8 @@ namespace QuestKit
             if (parts == null || of != plan.avatar) Snapshot(plan.avatar);
 
             var removed = new HashSet<Renderer>(plan.components.Where(c => c.remove && c.c is Renderer).Select(c => (Renderer)c.c));
-            foreach (var p in parts) p.hidden = removed.Contains(p.r);
+            var spsSet = new HashSet<Renderer>(plan.renderers.Where(i => i.sps && i.r != null).Select(i => i.r));
+            foreach (var p in parts) { p.hidden = removed.Contains(p.r); p.sps = spsSet.Contains(p.r); }
 
             // Triangle reduction: same decimator as the build, run on the snapshot a mesh per repaint once the slider settles.
             tolerance = plan.reduceTolerance;
@@ -551,6 +552,9 @@ namespace QuestKit
                     if (original) { if (p.src[i] != null) pru.DrawMesh(mesh, p.matrix, p.src[i], i); continue; }
                     MatEntry e = null;
                     if (p.src[i] != null) byMat.TryGetValue(p.src[i], out e);
+                    // SPS meshes are shaped and shown by SPS at runtime; draw them the way the PC view does
+                    // instead of as plain undeformed meshes.
+                    if (p.sps) { if (!p.hidden && p.src[i] != null) pru.DrawMesh(mesh, p.matrix, p.src[i], i); continue; }
                     var mat = p.hidden ? null : e != null ? QuestMat(e) : p.src[i];
                     if (mat != null)
                     {
