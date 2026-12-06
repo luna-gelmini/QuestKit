@@ -125,6 +125,29 @@ namespace QuestKit
                 if (first) { bounds = r.bounds; first = false; } else bounds.Encapsulate(r.bounds);
                 parts.Add(p);
             }
+            // Same lift the build gives layered surfaces, so they don't z-fight here either.
+            try
+            {
+                foreach (var g in Layers.Tops(parts.Select(x => x.r)).GroupBy(u => u.r))
+                {
+                    var p = parts.FirstOrDefault(x => x.r == g.Key);
+                    if (p == null) continue;
+                    if (!p.ownsMesh) { p.mesh = Object.Instantiate(p.mesh); p.mesh.hideFlags = HideFlags.HideAndDontSave; p.ownsMesh = true; }
+                    var v = p.mesh.vertices;
+                    var n = p.mesh.normals;
+                    if (n.Length != v.Length) { p.mesh.RecalculateNormals(); n = p.mesh.normals; }
+                    float lift = Layers.Lift / Mathf.Max(1e-6f, p.matrix.lossyScale.x);
+                    var done = new HashSet<int>();
+                    foreach (var u in g)
+                        if (u.sub < p.mesh.subMeshCount)
+                            foreach (var i in p.mesh.GetIndices(u.sub))
+                                if (done.Add(i)) v[i] += n[i] * lift;
+                    p.mesh.vertices = v;
+                    p.mesh.RecalculateBounds();
+                }
+            }
+            catch (System.Exception ex) { Debug.LogWarning("Quest Kit preview: layer lift skipped: " + ex.Message); }
+
             var anim = avatar.GetComponent<Animator>();
             head = anim != null && anim.isHuman ? anim.GetBoneTransform(HumanBodyBones.Head) : null;
             if (head == null)
@@ -199,7 +222,13 @@ namespace QuestKit
                 int tris = 0;
                 for (int i = 0; i < p.mesh.subMeshCount; i++) tris += (int)(p.mesh.GetIndexCount(i) / 3);
                 if (tris == 0) continue;
-                add("tri:" + p.r.GetInstanceID(), p.r.name, K(Mathf.RoundToInt(tris * rr)), p.r.bounds.center, false);
+                int after = Mathf.RoundToInt(tris * rr);
+                if (rr < 0.999f && p.reduced != null && Mathf.Abs(p.reducedRatio - rr) < 0.001f)
+                {
+                    after = 0;
+                    for (int i = 0; i < p.reduced.subMeshCount; i++) after += (int)(p.reduced.GetIndexCount(i) / 3);
+                }
+                add("tri:" + p.r.GetInstanceID(), p.r.name, K(after), p.r.bounds.center, false);
                 var item = d["tri:" + p.r.GetInstanceID()];
                 item.orig = K(tris);
                 d["tri:" + p.r.GetInstanceID()] = item;
@@ -242,7 +271,20 @@ namespace QuestKit
                     if (next.wantRatio < 0.999f && next.mesh != null)
                     {
                         int b, a;
-                        try { next.reduced = Decimator.Simplify(next.mesh, new Decimator.Options { ratio = next.wantRatio, maxError = tolerance, protectedShapes = plan.protectedShapes }, out b, out a); }
+                        // Same hole check as the build: ease off when the reduction tears the mesh open.
+                        try
+                        {
+                            int openBefore = QuestBuilder.OpenEdges(next.mesh);
+                            float ratio = next.wantRatio;
+                            for (int attempt = 0; attempt < 4 && ratio < 0.999f; attempt++)
+                            {
+                                if (next.reduced != null) Object.DestroyImmediate(next.reduced);
+                                next.reduced = Decimator.Simplify(next.mesh, new Decimator.Options { ratio = ratio, maxError = tolerance, protectedShapes = plan.protectedShapes }, out b, out a);
+                                if (next.reduced == null || QuestBuilder.OpenEdges(next.reduced) <= openBefore * 1.1f + 8) break;
+                                ratio = (1f + ratio) * 0.5f;
+                                if (attempt == 3) { Object.DestroyImmediate(next.reduced); next.reduced = null; }
+                            }
+                        }
                         catch (System.Exception ex) { Debug.LogWarning("Quest Kit preview: couldn't reduce " + next.r.name + ": " + ex.Message); }
                         if (next.reduced != null) next.reduced.hideFlags = HideFlags.HideAndDontSave;
                     }

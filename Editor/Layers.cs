@@ -124,6 +124,13 @@ namespace QuestKit
             return result;
         }
 
+        // Surfaces that lie on top of another one (decals, makeup, clothes over skin), and how far the build lifts them.
+        public const float Lift = Push;
+        public static List<Unit> Tops(IEnumerable<Renderer> renderers)
+        {
+            return Pairs(Collect(renderers)).Select(p => p.Key.unit).Distinct().ToList();
+        }
+
         public static int Separate(GameObject copy)
         {
             var tops = Pairs(Collect(copy.GetComponentsInChildren<Renderer>(true))).Select(p => p.Key)
