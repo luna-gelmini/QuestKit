@@ -53,6 +53,16 @@ namespace QuestKit
 
         public static string LastSummary;
 
+        public static string ShortSummary
+        {
+            get
+            {
+                if (string.IsNullOrEmpty(LastSummary)) return "PC and Quest look alike.";
+                int nl = LastSummary.IndexOf('\n');
+                return (nl < 0 ? LastSummary : LastSummary.Substring(0, nl)).Trim();
+            }
+        }
+
         static float Lum(Color c) { return 0.299f * c.r + 0.587f * c.g + 0.114f * c.b; }
 
         static bool IsBackground(Color c, Color bg)

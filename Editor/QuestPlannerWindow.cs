@@ -19,7 +19,13 @@ namespace QuestKit
         string previewOf;
         string measuredFor;
         float fitTargetMB = 10f;
+        int tab;
+        static readonly string[] Tabs = { "Overview", "Materials", "Textures", "PhysBones", "Meshes", "Components", "Result" };
         List<string> fitLog = new List<string>();
+        LivePreview live;
+        bool showLive = true;
+        float liveWidth = 500, liveHeight = 320;
+        bool dragSplit;
 
         static readonly string[] MatModeNames =
         {
@@ -58,6 +64,43 @@ namespace QuestKit
             wrap = new GUIStyle(EditorStyles.label) { wordWrap = true };
             small = new GUIStyle(EditorStyles.miniLabel) { wordWrap = true };
             header = new GUIStyle(EditorStyles.boldLabel) { fontSize = 13 };
+            chip = new GUIStyle(EditorStyles.miniLabel) { alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Bold, padding = new RectOffset(6, 6, 1, 1) };
+            chip.normal.textColor = Color.white;
+            sectionTitle = new GUIStyle(EditorStyles.boldLabel) { fontSize = 12, margin = new RectOffset(4, 4, 8, 2) };
+        }
+
+        GUIStyle chip, sectionTitle;
+
+        static Color RankColor(string rankName)
+        {
+            switch (rankName.Replace(" ", "").ToLowerInvariant())
+            {
+                case "excellent": return new Color(0.20f, 0.62f, 0.38f);
+                case "good": return new Color(0.33f, 0.62f, 0.25f);
+                case "medium": return new Color(0.75f, 0.60f, 0.15f);
+                case "poor": return new Color(0.82f, 0.42f, 0.15f);
+                default: return new Color(0.75f, 0.25f, 0.25f);
+            }
+        }
+
+        void Chip(string text, Color color, float width = 0)
+        {
+            var content = new GUIContent(text);
+            var size = chip.CalcSize(content);
+            var rect = GUILayoutUtility.GetRect(content, chip, GUILayout.Width(width > 0 ? width : size.x), GUILayout.Height(16));
+            rect.y += 1;
+            EditorGUI.DrawRect(rect, color);
+            GUI.Label(rect, content, chip);
+        }
+
+        void Title(string text)
+        {
+            GUILayout.Label(text, sectionTitle);
+        }
+
+        GameObject Built()
+        {
+            return plan.avatar.scene.GetRootGameObjects().FirstOrDefault(g => g.name == plan.outputName && g != plan.avatar);
         }
 
         void OnGUI()
@@ -70,6 +113,8 @@ namespace QuestKit
                 if (a != avatar) { avatar = a; plan = null; }
                 using (new EditorGUI.DisabledScope(avatar == null))
                     if (GUILayout.Button(plan == null ? "Analyze" : "Re-analyze", GUILayout.Width(90))) Analyze();
+                using (new EditorGUI.DisabledScope(plan == null))
+                    if (GUILayout.Button(EditorGUIUtility.IconContent("_Menu"), EditorStyles.iconButton, GUILayout.Width(20), GUILayout.Height(20))) MoreMenu();
             }
 
             if (avatar != null && avatar.GetComponent<VRCAvatarDescriptor>() == null)
@@ -81,58 +126,258 @@ namespace QuestKit
                 return;
             }
 
-            DrawTargets();
-            DrawStats();
-            DrawUploadCheck();
-            DrawReport();
-            DrawPreview();
+            EditorGUILayout.Space(6);
+            var built = Built();
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                int newTab = GUILayout.Toolbar(Mathf.Clamp(tab, 0, Tabs.Length - 1), Tabs, GUILayout.Height(24));
+                if (newTab != tab) { tab = newTab; FocusTab(); }
+                showLive = GUILayout.Toggle(showLive, new GUIContent(" Preview", EditorGUIUtility.IconContent("d_ViewToolOrbit").image, "Live preview of the Quest copy"), "Button", GUILayout.Width(80), GUILayout.Height(24));
+            }
+            EditorGUILayout.Space(4);
 
+            bool side = showLive && tab != Tabs.Length - 1;
+            bool wide = position.width >= 760 + 200;
+            if (side && !wide)
+            {
+                liveHeight = Mathf.Clamp(liveHeight, 180, position.height - 200);
+                DrawLive(position.width - 12, liveHeight);
+                Splitter(false);
+            }
+            EditorGUILayout.BeginHorizontal();
             scroll = EditorGUILayout.BeginScrollView(scroll);
-            foreach (var w in plan.warnings) EditorGUILayout.HelpBox(w, MessageType.Warning);
-            DrawEdits();
-            DrawMaterials();
-            DrawTextures();
-            DrawPhysBones();
-            DrawContacts();
-            DrawTriangles();
-            DrawMeshes();
-            DrawAtlas();
-            DrawComponents();
+            switch (tab)
+            {
+                case 0:
+                    DrawTargets();
+                    DrawStats();
+                    if (plan.warnings.Count > 0)
+                    {
+                        Title("Warnings");
+                        foreach (var w in plan.warnings) EditorGUILayout.HelpBox(w, MessageType.Warning);
+                    }
+                    break;
+                case 1: DrawMaterials(); break;
+                case 2: DrawTextures(); break;
+                case 3: DrawPhysBones(); DrawContacts(); break;
+                case 4: DrawTriangles(); DrawMeshes(); DrawAtlas(); break;
+                case 5: DrawComponents(); break;
+                default:
+                    if (built == null) EditorGUILayout.HelpBox("Nothing built yet. Press Build to make " + plan.outputName + ".", MessageType.Info);
+                    else { DrawSummary(built); DrawReport(); DrawPreview(); DrawEdits(); }
+                    break;
+            }
             EditorGUILayout.EndScrollView();
+            if (side && wide)
+            {
+                liveWidth = Mathf.Clamp(liveWidth, 260, position.width - 360);
+                Splitter(true);
+                using (new EditorGUILayout.VerticalScope(GUILayout.Width(liveWidth)))
+                    DrawLive(liveWidth, Mathf.Max(260, position.height - 170));
+            }
+            EditorGUILayout.EndHorizontal();
 
+            DrawHelper();
+            var line = GUILayoutUtility.GetRect(1, 1, GUILayout.ExpandWidth(true));
+            EditorGUI.DrawRect(line, new Color(0, 0, 0, 0.35f));
             EditorGUILayout.Space(4);
             using (new EditorGUILayout.HorizontalScope())
             {
-                if (GUILayout.Button("Reset to recommended", GUILayout.Height(28)))
-                {
-                    plan.ClearSaved();
-                    Analyze();
-                    return;
-                }
-                if (GUILayout.Button("Apply: build " + plan.outputName, GUILayout.Height(28))) Apply();
+                GUILayout.Label(new GUIContent("Fit under", "Build to fit: builds, measures the real Android size, and lowers textures then triangles until it fits"), GUILayout.Width(58));
+                fitTargetMB = EditorGUILayout.FloatField(fitTargetMB, GUILayout.Width(40), GUILayout.Height(24));
+                GUILayout.Label("MB", GUILayout.Width(24));
+                if (GUILayout.Button(new GUIContent("Build to fit", "Builds, measures the real Android download, then lowers textures and triangles until it fits"), GUILayout.Width(100), GUILayout.Height(26))) FitToSize();
+                GUILayout.FlexibleSpace();
+                var bg = GUI.backgroundColor;
+                GUI.backgroundColor = new Color(0.45f, 0.8f, 1f);
+                if (GUILayout.Button(new GUIContent("Build " + plan.outputName, "Makes a separate Quest copy with these choices. The PC avatar is never changed."), GUILayout.MinWidth(180), GUILayout.Height(26))) Apply();
+                GUI.backgroundColor = bg;
+            }
+            foreach (var l in fitLog) GUILayout.Label(l, small);
+            EditorGUILayout.Space(4);
+        }
+
+        static readonly string[] TabHelp =
+        {
+            "Pick the Quest rank to aim for and the texture budget. The stats show where the plan lands; red means over the limit.",
+            "Quest has no alpha blending or Poiyomi, so every material gets a mobile shader. The recommended one is preselected.",
+            "Quest download size is mostly textures. Lower sizes where they show least; the face keeps more detail.",
+            "Over the Poor limits Quest turns off every PhysBone, so keep the ones that move the most and thin the rest.",
+            "Merge meshes, reduce triangles and drop unused shape keys and bones. Turn on Wire in the preview to see triangles.",
+            "Parts Quest can't run (lights, cloth, cameras, scripts) are removed. Keep anything you know still works.",
+            "The last build: its rating, what blocks the upload, the size and a PC vs Quest render.",
+        };
+        string helpText;
+
+        // Bottom-left helper: what the current tab is for, or what the hovered control does.
+        void DrawHelper()
+        {
+            if (Event.current.type == EventType.Repaint)
+            {
+                string hover = GUI.tooltip;
+                helpText = !string.IsNullOrEmpty(hover) ? hover : TabHelp[Mathf.Clamp(tab, 0, TabHelp.Length - 1)];
             }
             using (new EditorGUILayout.HorizontalScope())
             {
-                fitTargetMB = EditorGUILayout.FloatField(new GUIContent("Fit under (MB)", "Builds, measures the real Android size, and lowers textures then triangles until it fits"), fitTargetMB);
-                if (GUILayout.Button("Build to fit", GUILayout.Width(110))) FitToSize();
+                bool hovering = Event.current.type == EventType.Repaint ? !string.IsNullOrEmpty(GUI.tooltip) : false;
+                GUILayout.Label(new GUIContent(EditorGUIUtility.IconContent("_Help").image, "Hover anything for help. This line explains it."), GUILayout.Width(18), GUILayout.Height(18));
+                var st = new GUIStyle(EditorStyles.miniLabel) { wordWrap = true };
+                if (hovering) st.normal.textColor = EditorGUIUtility.isProSkin ? new Color(0.55f, 0.8f, 1f) : new Color(0.1f, 0.35f, 0.7f);
+                GUILayout.Label(helpText ?? "", st, GUILayout.MinHeight(28));
             }
-            foreach (var l in fitLog) GUILayout.Label(l, small);
+            if (Event.current.type == EventType.MouseMove) Repaint();
+        }
+
+        // Drag handle between the list and the preview.
+        void Splitter(bool vertical)
+        {
+            var r = vertical ? GUILayoutUtility.GetRect(6, 6, GUILayout.Width(6), GUILayout.ExpandHeight(true))
+                             : GUILayoutUtility.GetRect(6, 6, GUILayout.Height(6), GUILayout.ExpandWidth(true));
+            EditorGUI.DrawRect(vertical ? new Rect(r.x + 2, r.y, 2, r.height) : new Rect(r.x, r.y + 2, r.width, 2), new Color(0, 0, 0, dragSplit ? 0.6f : 0.3f));
+            EditorGUIUtility.AddCursorRect(r, vertical ? MouseCursor.ResizeHorizontal : MouseCursor.ResizeVertical);
+            var ev = Event.current;
+            if (ev.type == EventType.MouseDown && r.Contains(ev.mousePosition)) { dragSplit = true; ev.Use(); }
+            else if (dragSplit && ev.type == EventType.MouseDrag)
+            {
+                if (vertical) liveWidth -= ev.delta.x; else liveHeight += ev.delta.y;
+                ev.Use();
+                Repaint();
+            }
+            else if (dragSplit && (ev.type == EventType.MouseUp || ev.rawType == EventType.MouseUp))
+            {
+                dragSplit = false;
+                EditorPrefs.SetFloat("QuestKit.liveWidth", liveWidth);
+                EditorPrefs.SetFloat("QuestKit.liveHeight", liveHeight);
+            }
+        }
+
+        // Each tab frames the part of the avatar its choices affect most.
+        void FocusTab()
+        {
+            if (live == null) return;
+            if (live.face) { live.ResetView(); return; }   // Face mode keeps the camera on the face
+            switch (tab)
+            {
+                case 3: live.FocusHead(1.3f); break;   // PhysBones: mostly hair, ears, tails
+                default: live.FocusBody(); break;
+            }
+        }
+
+        void OnEnable()
+        {
+            wantsMouseMove = true;
+            liveWidth = EditorPrefs.GetFloat("QuestKit.liveWidth", 500);
+            liveHeight = EditorPrefs.GetFloat("QuestKit.liveHeight", 320);
+        }
+
+        void DrawLive(float w, float h)
+        {
+            if (live == null) live = new LivePreview();
+            // Header: one label over each half, matching the split below.
+            var head = GUILayoutUtility.GetRect(w, 22, GUILayout.ExpandWidth(true));
+            if (Event.current.type == EventType.Repaint)
+            {
+                float half = Mathf.Floor(head.width / 2);
+                var l = new Rect(head.x, head.y, half - 1, head.height);
+                var r = new Rect(head.x + half + 1, head.y, head.width - half - 1, head.height);
+                EditorGUI.DrawRect(l, new Color(0.15f, 0.15f, 0.16f));
+                EditorGUI.DrawRect(r, new Color(0.15f, 0.2f, 0.27f));
+                EditorGUI.DrawRect(new Rect(r.x, r.yMax - 2, r.width, 2), new Color(0.45f, 0.75f, 1f));
+                var st = new GUIStyle(EditorStyles.miniBoldLabel) { alignment = TextAnchor.MiddleCenter };
+                st.normal.textColor = new Color(0.7f, 0.7f, 0.7f);
+                GUI.Label(l, "ORIGINAL  ·  PC", st);
+                st.normal.textColor = new Color(0.75f, 0.88f, 1f);
+                GUI.Label(r, "PREVIEW  ·  QUEST", st);
+            }
+            GUI.Label(head, new GUIContent("", "Left: the PC avatar as it is. Right: the Quest copy as planned, updated live. Arrows point at what you changed. Drag to turn, right-drag to pan, scroll to zoom, double-click to reset."));
+            var rect = GUILayoutUtility.GetRect(w, h - 50, GUILayout.ExpandWidth(true));
+            live.Draw(rect, plan);
+            if (live.needsRepaint) { live.needsRepaint = false; Repaint(); }
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                live.wire = GUILayout.Toggle(live.wire, new GUIContent("Wire", "Show triangle edges"), EditorStyles.miniButtonLeft, GUILayout.Width(40));
+                bool body = GUILayout.Toggle(!live.face, new GUIContent("Body", "Frame the whole avatar"), EditorStyles.miniButtonMid, GUILayout.Width(44));
+                bool face = GUILayout.Toggle(live.face, new GUIContent("Face", "Zoom to the head; stays on while you switch tabs. Double-click the view to reset the camera."), EditorStyles.miniButtonRight, GUILayout.Width(44));
+                if (body != !live.face) { if (body) live.face = false; live.ResetView(); }        // clicking the active one re-frames
+                else if (face != live.face) { if (face) live.face = true; live.ResetView(); }
+                GUILayout.Space(6);
+                GUILayout.Label(live.marks.Count > 0 ? live.marks.Count + " change(s)" : "drag · right-drag · scroll", small);
+                GUILayout.FlexibleSpace();
+                using (new EditorGUI.DisabledScope(live.marks.Count == 0))
+                    if (GUILayout.Button(new GUIContent("Clear marks", "Forget the arrows: changes from now on are compared to how things are now"), EditorStyles.miniButton, GUILayout.Width(80))) { live.ClearMarks(); Repaint(); }
+            }
+        }
+
+        void MoreMenu()
+        {
+            var menu = new GenericMenu();
+            var built = Built();
+            if (built != null) menu.AddItem(new GUIContent("Measure real download size"), false, () => Measure(built));
+            else menu.AddDisabledItem(new GUIContent("Measure real download size"));
             var folder = QuestBuilder.FolderFor(plan.outputName);
             int saved = TextureBackup.Count(folder);
             if (saved > 0)
+                menu.AddItem(new GUIContent("Restore original texture sizes (" + saved + ")"), false, () =>
+                {
+                    if (!EditorUtility.DisplayDialog("Restore texture sizes",
+                        "Puts the Quest (Android) settings of " + saved + " textures back to how they were before Quest Kit changed them. "
+                        + plan.outputName + " uses the original sizes until you build again.", "Restore", "Cancel")) return;
+                    ShowNotification(new GUIContent("Restored " + TextureBackup.Restore(folder) + " textures"));
+                });
+            else menu.AddDisabledItem(new GUIContent("Restore original texture sizes"));
+            menu.AddSeparator("");
+            menu.AddItem(new GUIContent("Reset every choice to recommended"), false, () =>
+            {
+                if (!EditorUtility.DisplayDialog("Reset", "Forget every choice you changed for " + plan.avatar.name + " and go back to the recommendations?", "Reset", "Cancel")) return;
+                plan.ClearSaved();
+                Analyze();
+            });
+            menu.ShowAsContext();
+        }
+
+        void Measure(GameObject built)
+        {
+            long bytes = QuestBuilder.MeasureAndroid(built);
+            measuredMB = bytes > 0 ? bytes / (1024f * 1024f) : -1;
+            measuredFor = plan.outputName;
+            if (bytes > 0) Report.SetMeasured(QuestBuilder.FolderFor(plan.outputName), measuredMB);
+            else ShowNotification(new GUIContent("Android build failed, see the Console"));
+            Repaint();
+        }
+
+        void DrawSummary(GameObject built)
+        {
+            if (check != null && check.avatarName != built.name) check = null;
+            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
             {
                 using (new EditorGUILayout.HorizontalScope())
                 {
-                    GUILayout.Label(saved + " original textures have their Quest sizes saved from before the first build.", small);
-                    if (GUILayout.Button("Restore texture sizes", GUILayout.Width(150))
-                        && EditorUtility.DisplayDialog("Restore texture sizes",
-                            "Puts the Quest (Android) settings of " + saved + " textures back to how they were before questkit changed them. "
-                            + plan.outputName + " will use the original sizes until you build again.", "Restore", "Cancel"))
-                    {
-                        int n = TextureBackup.Restore(folder);
-                        ShowNotification(new GUIContent("Restored " + n + " textures"));
-                    }
+                    GUILayout.Label(built.name, header);
+                    if (check != null) Chip(UploadCheck.RatingName(check.overall), RankColor(UploadCheck.RatingName(check.overall)), 80);
+                    GUILayout.FlexibleSpace();
+                    if (GUILayout.Button(check == null ? "Run upload check" : "Re-check", GUILayout.Width(120))) check = UploadCheck.Run(built);
                 }
+                if (check == null) { GUILayout.Label("Runs the VRChat SDK's own Quest rating and upload validation.", small); return; }
+                int blockers = check.items.Count(i => i.level == UploadCheck.Level.Blocker);
+                int warns = check.items.Count(i => i.level == UploadCheck.Level.Warning);
+                string verdict = blockers > 0 ? blockers + " thing(s) block the upload" : warns > 0 ? "Uploads, with " + warns + " warning(s)" : "Ready to upload";
+                string size = measuredMB > 0 && measuredFor == plan.outputName ? "   ·   " + measuredMB.ToString("0.00") + " MB download" : "";
+                GUILayout.Label(verdict + size, blockers > 0 ? EditorStyles.boldLabel : wrap);
+                foreach (var i in check.items.Where(i => i.level != UploadCheck.Level.Info))
+                    EditorGUILayout.HelpBox(i.text, i.level == UploadCheck.Level.Blocker ? MessageType.Error : MessageType.Warning);
+                bool o;
+                if (!open.TryGetValue("ratingDetails", out o)) o = false;
+                o = EditorGUILayout.Foldout(o, "Rating by category", true);
+                open["ratingDetails"] = o;
+                if (!o) return;
+                foreach (var c in check.categories.OrderByDescending(c => (int)c.Value))
+                    using (new EditorGUILayout.HorizontalScope())
+                    {
+                        var rn = UploadCheck.RatingName(c.Value);
+                        Chip(rn, RankColor(rn), 70);
+                        GUILayout.Space(6);
+                        GUILayout.Label(c.Key, small);
+                    }
             }
         }
 
@@ -145,24 +390,41 @@ namespace QuestKit
             finally { EditorUtility.ClearProgressBar(); }
             if (result == null) return;
             check = UploadCheck.Run(result);
+            tab = Tabs.Length - 1;
             SetPreview(Preview.Render(plan.avatar, result), result.name);
             GUIUtility.ExitGUI();
         }
 
         void DrawReport()
         {
-            var folder = QuestBuilder.FolderFor(plan.outputName);
-            var pair = Report.Load(folder);
+            var pair = Report.Load(QuestBuilder.FolderFor(plan.outputName));
             if (pair == null || pair.current == null) return;
-            bool o;
-            if (!open.TryGetValue("report", out o)) o = true;
-            o = EditorGUILayout.BeginFoldoutHeaderGroup(o, "Last build report");
-            EditorGUILayout.EndFoldoutHeaderGroup();
-            open["report"] = o;
-            if (!o) return;
+            Title("Build report");
+            var rows = new List<string[]>();
+            string builtLine = null;
+            foreach (var l in Report.Lines(pair))
+            {
+                int colon = l.IndexOf(": ");
+                if (colon < 0 || l.StartsWith("Built")) { builtLine = builtLine ?? l; continue; }
+                string value = l.Substring(colon + 2), was = "";
+                int w = value.IndexOf("  (was ");
+                if (w >= 0) { was = "was " + value.Substring(w + 7).TrimEnd(')', ' '); value = value.Substring(0, w); }
+                rows.Add(new[] { l.Substring(0, colon), value, was });
+            }
             using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
             {
-                foreach (var l in Report.Lines(pair)) GUILayout.Label(l, small);
+                if (builtLine != null) GUILayout.Label(builtLine, small);
+                int half = (rows.Count + 1) / 2;
+                using (new EditorGUILayout.HorizontalScope())
+                    for (int col = 0; col < 2; col++)
+                        using (new EditorGUILayout.VerticalScope())
+                            for (int i = col * half; i < Mathf.Min(rows.Count, (col + 1) * half); i++)
+                                using (new EditorGUILayout.HorizontalScope())
+                                {
+                                    GUILayout.Label(rows[i][0], small, GUILayout.Width(130));
+                                    GUILayout.Label(rows[i][1], EditorStyles.boldLabel, GUILayout.Width(70));
+                                    GUILayout.Label(rows[i][2], small);
+                                }
                 foreach (var n in pair.current.notes) EditorGUILayout.HelpBox(n, MessageType.Warning);
             }
         }
@@ -171,11 +433,11 @@ namespace QuestKit
         {
             var folder = QuestBuilder.FolderFor(plan.outputName);
             var edits = Edits.Load(folder);
-            if (!Section("edits", "Edit mode: your changes to " + plan.outputName, edits.Count + 1)) return;
+            Title("Your edits to " + plan.outputName);
             var keep = EditorGUILayout.ToggleLeft(new GUIContent("Keep my edits on rebuild",
                 "Change the Quest copy by hand (delete, toggle, move, swap materials, set shapes, remove components). Every rebuild re-applies those changes."), plan.keepEdits);
             if (keep != plan.keepEdits) { plan.keepEdits = keep; plan.Save(); }
-            var built = plan.avatar.scene.GetRootGameObjects().FirstOrDefault(g => g.name == plan.outputName && g != plan.avatar);
+            var built = Built();
             using (new EditorGUILayout.HorizontalScope())
             {
                 GUILayout.Label(edits.Count == 0 ? "No edits recorded. Edit " + plan.outputName + " in the scene, then press Record." : edits.Count + " edits are re-applied after every build.", small);
@@ -195,6 +457,7 @@ namespace QuestKit
         void Analyze()
         {
             EditorUtility.DisplayProgressBar("Quest Kit", "Analyzing " + avatar.name, 0.3f);
+            statsCache = null;
             try { plan = QuestPlan.Analyze(avatar); }
             finally { EditorUtility.ClearProgressBar(); }
         }
@@ -203,11 +466,12 @@ namespace QuestKit
         {
             plan.FitTextures();
             plan.Save();
+            statsCache = null;
         }
 
         void DrawTargets()
         {
-            EditorGUILayout.Space(4);
+            Title("Target");
             using (new EditorGUILayout.HorizontalScope())
             {
                 var names = System.Enum.GetValues(typeof(Rank)).Cast<Rank>().Select(QuestLimits.RankName).ToArray();
@@ -230,10 +494,14 @@ namespace QuestKit
             if (n != plan.outputName) { plan.outputName = n; plan.Save(); }
         }
 
+        Dictionary<Stat, float> statsCache;
+        double statsAt;
+
         void DrawStats()
         {
-            var s = plan.Project();
-            EditorGUILayout.Space(4);
+            if (statsCache == null || (Event.current.type == EventType.Layout && EditorApplication.timeSinceStartup - statsAt > 0.3)) { statsCache = plan.Project(); statsAt = EditorApplication.timeSinceStartup; }
+            var s = statsCache;
+            Title("Projected stats");
             Rank worst = Rank.Excellent;
             using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
             {
@@ -247,6 +515,9 @@ namespace QuestKit
                     if (v == 0 && !over && st != Stat.Triangles) continue;
                     using (new EditorGUILayout.HorizontalScope())
                     {
+                        if (st == Stat.DownloadMB) Chip(over ? "Too big" : "OK", over ? RankColor("verypoor") : RankColor("excellent"), 70);
+                        else Chip(QuestLimits.RankName(rank), RankColor(QuestLimits.RankName(rank)), 70);
+                        GUILayout.Space(6);
                         GUILayout.Label(QuestLimits.StatNames[(int)st], GUILayout.Width(150));
                         string val = st == Stat.TextureMemoryMB || st == Stat.DownloadMB ? "~" + v.ToString("0.0") : v.ToString("0");
                         string lim = float.IsInfinity(limit) ? "" : " / " + (st == Stat.TextureMemoryMB || st == Stat.DownloadMB ? limit.ToString("0") : limit.ToString("0"));
@@ -255,48 +526,18 @@ namespace QuestKit
                         GUILayout.Label(val + lim, EditorStyles.boldLabel, GUILayout.Width(110));
                         GUI.color = c;
                         if (st == Stat.DownloadMB && measuredMB > 0 && measuredFor == plan.outputName) val = measuredMB.ToString("0.00") + " measured";
-                        string note = st == Stat.DownloadMB ? (measuredMB > 0 && measuredFor == plan.outputName ? "real Android bundle of the last build" : "estimate; build, then press Measure")
+                        string note = st == Stat.DownloadMB ? (measuredMB > 0 && measuredFor == plan.outputName ? "real Android bundle of the last build" : "estimate; build, then ⋮ > Measure")
                             : over && QuestLimits.IsHardCap(st) ? "over this, Quest removes ALL of them"
-                            : QuestLimits.RankName(rank);
+                            : "";
                         GUILayout.Label(note, EditorStyles.miniLabel);
                     }
                 }
                 using (new EditorGUILayout.HorizontalScope())
                 {
-                    GUILayout.Label("Projected rank: " + QuestLimits.RankName(worst), header);
-                    var built = plan.avatar.scene.GetRootGameObjects().FirstOrDefault(g => g.name == plan.outputName && g != plan.avatar);
-                    using (new EditorGUI.DisabledScope(built == null))
-                        if (GUILayout.Button(new GUIContent("Measure real size", "Builds " + plan.outputName + " as an Android bundle and reads its size"), GUILayout.Width(130)))
-                        {
-                            long bytes = QuestBuilder.MeasureAndroid(built);
-                            measuredMB = bytes > 0 ? bytes / (1024f * 1024f) : -1;
-                            measuredFor = plan.outputName;
-                            if (bytes > 0) Report.SetMeasured(QuestBuilder.FolderFor(plan.outputName), measuredMB);
-                            if (bytes <= 0) ShowNotification(new GUIContent("Android build failed, see the Console"));
-                            GUIUtility.ExitGUI();
-                        }
+                    GUILayout.Label("Projected rank", header, GUILayout.Width(120));
+                    Chip(QuestLimits.RankName(worst), RankColor(QuestLimits.RankName(worst)), 80);
+                    GUILayout.FlexibleSpace();
                 }
-            }
-        }
-
-        void DrawUploadCheck()
-        {
-            var built = plan.avatar.scene.GetRootGameObjects().FirstOrDefault(g => g.name == plan.outputName && g != plan.avatar);
-            if (built == null) return;
-            if (check != null && check.avatarName != built.name) check = null;
-            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
-            {
-                using (new EditorGUILayout.HorizontalScope())
-                {
-                    GUILayout.Label(check == null ? "Upload check: " + built.name + " not checked yet"
-                        : "Upload check (VRChat SDK, Quest): " + UploadCheck.RatingName(check.overall), EditorStyles.boldLabel);
-                    if (GUILayout.Button(check == null ? "Check" : "Re-check", GUILayout.Width(80))) check = UploadCheck.Run(built);
-                }
-                if (check == null) return;
-                if (check.categories.Count > 0)
-                    GUILayout.Label(string.Join("  ·  ", check.categories.Select(c => c.Key + ": " + UploadCheck.RatingName(c.Value)).ToArray()), small);
-                foreach (var i in check.items)
-                    EditorGUILayout.HelpBox(i.text, i.level == UploadCheck.Level.Blocker ? MessageType.Error : i.level == UploadCheck.Level.Warning ? MessageType.Warning : MessageType.Info);
             }
         }
 
@@ -307,31 +548,44 @@ namespace QuestKit
             previewOf = of;
         }
 
+        void Update()
+        {
+            if (live != null && (live.Animating || live.Reducing)) Repaint();
+        }
+
         void OnDisable()
         {
+            if (live != null) live.Dispose();
+            live = null;
             if (preview != null) DestroyImmediate(preview);
         }
 
         void DrawPreview()
         {
-            var built = plan.avatar.scene.GetRootGameObjects().FirstOrDefault(g => g.name == plan.outputName && g != plan.avatar);
-            if (built == null) return;
-            bool o;
-            if (!open.TryGetValue("preview", out o)) o = true;
-            o = EditorGUILayout.BeginFoldoutHeaderGroup(o, "Preview: " + plan.avatar.name + " and " + built.name);
-            EditorGUILayout.EndFoldoutHeaderGroup();
-            open["preview"] = o;
-            if (!o) return;
-            using (new EditorGUILayout.HorizontalScope())
+            var built = Built();
+            Title("Preview");
+            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
             {
-                GUILayout.Label(preview != null && previewOf == built.name ? "PC on the left, Quest on the right. " + Preview.LastSummary : "Not rendered yet.", small);
-                if (GUILayout.Button("Render", GUILayout.Width(80))) SetPreview(Preview.Render(plan.avatar, built), built.name);
-            }
-            if (preview != null && previewOf == built.name)
-            {
-                float w = EditorGUIUtility.currentViewWidth - 30;
-                var rect = GUILayoutUtility.GetRect(w, w * preview.height / preview.width);
+                bool have = preview != null && previewOf == built.name;
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    GUILayout.Label(have ? Preview.ShortSummary : "PC and Quest side by side, full body and face.", small);
+                    GUILayout.FlexibleSpace();
+                    if (GUILayout.Button(have ? "Re-render" : "Render", GUILayout.Width(90))) SetPreview(Preview.Render(plan.avatar, built), built.name);
+                }
+                if (!have) return;
+                float w = EditorGUIUtility.currentViewWidth - 40;
+                float h = Mathf.Min(w * preview.height / preview.width, 300);
+                var rect = GUILayoutUtility.GetRect(w, h);
                 GUI.DrawTexture(rect, preview, ScaleMode.ScaleToFit);
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    GUILayout.Label("PC  |  Quest", small);
+                    GUILayout.FlexibleSpace();
+                    Chip("brighter on Quest", new Color(0.85f, 0.25f, 0.25f));
+                    GUILayout.Space(4);
+                    Chip("darker on Quest", new Color(0.25f, 0.45f, 0.9f));
+                }
             }
         }
 
@@ -372,213 +626,285 @@ namespace QuestKit
                 EditorGUILayout.HelpBox("Pick a shader. Until then this material builds as Toon Standard.", MessageType.Info);
         }
 
-        void DrawMaterials()
+        // One compact line per item: optional icon, name (click to ping), short meta, warning mark, control.
+        // Hover shows why; ▸ opens the details.
+        void Row(string key, Texture icon, Object ping, string name, string meta, string why, bool warn,
+            System.Action control, bool isRecommended, System.Action details = null)
         {
-            if (!Section("mat", "Materials", plan.materials.Count)) return;
-            foreach (var e in plan.materials)
+            bool det;
+            if (!open.TryGetValue(key, out det)) det = false;
+            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
             {
-                using (new EditorGUILayout.HorizontalScope(EditorStyles.helpBox))
+                using (new EditorGUILayout.HorizontalScope(GUILayout.MinHeight(22)))
                 {
-                    var tex = e.mainTex != null ? AssetPreview.GetAssetPreview(e.mainTex) : null;
-                    GUILayout.Label(tex, GUILayout.Width(40), GUILayout.Height(40));
+                    bool canOpen = details != null || !string.IsNullOrEmpty(why);
+                    if (canOpen) { if (GUILayout.Button(det ? "▾" : "▸", EditorStyles.label, GUILayout.Width(12))) { det = !det; open[key] = det; if (det && live != null) live.FocusKey(key); } }
+                    else GUILayout.Space(16);
+                    if (icon != null) GUILayout.Label(new GUIContent(icon, why), GUILayout.Width(22), GUILayout.Height(22));
                     using (new EditorGUILayout.VerticalScope())
                     {
+                        GUILayout.Space(3);
                         using (new EditorGUILayout.HorizontalScope())
                         {
-                            Ping(e.src, e.src.name + "  ·  " + e.tris + " tris");
-                            var mode = (MatMode)EditorGUILayout.Popup((int)e.mode, MatModeNames, GUILayout.Width(170));
-                            if (mode != e.mode) { e.mode = mode; e.userSet = mode != e.recommended; Changed(); }
-                            Recommended(e.mode == e.recommended);
+                            if (GUILayout.Button(new GUIContent(name, why), EditorStyles.label, GUILayout.MaxWidth(240)))
+                            {
+                                if (ping != null) EditorGUIUtility.PingObject(ping);
+                                if (live != null) live.FocusKey(key);
+                            }
+                            if (!string.IsNullOrEmpty(meta)) GUILayout.Label(new GUIContent(meta, why), small);
+                            if (warn) GUILayout.Label(new GUIContent(EditorGUIUtility.IconContent("console.warnicon.sml").image, why), GUILayout.Width(18));
                         }
-                        if (e.mode == MatMode.Custom) DrawShaderPicker(e);
-                        GUILayout.Label(e.mode == e.recommended ? e.reason : "Recommended: " + MatModeNames[(int)e.recommended] + ". " + e.reason, small);
-                        GUILayout.Label(e.src.shader.name + "  ·  used by " + string.Join(", ", e.users.ToArray()), EditorStyles.miniLabel);
                     }
+                    GUILayout.FlexibleSpace();
+                    control();
+                    Recommended(isRecommended);
+                }
+                if (det)
+                {
+                    if (!string.IsNullOrEmpty(why)) GUILayout.Label(why, wrap);
+                    if (details != null) details();
                 }
             }
+        }
+
+        static string Leaf(string path) { return string.IsNullOrEmpty(path) ? "" : path.Substring(path.LastIndexOf('/') + 1); }
+
+        bool Fold(string key, string title, bool def = false)
+        {
+            bool o;
+            if (!open.TryGetValue(key, out o)) o = def;
+            o = EditorGUILayout.Foldout(o, title, true);
+            open[key] = o;
+            return o;
+        }
+
+        void Hint(string text) { GUILayout.Label(text, small); EditorGUILayout.Space(2); }
+
+        void DrawMaterials()
+        {
+            Hint("Each material gets a Quest shader. Hover a row for why, click ▸ for details.");
+            var mesh = plan.materials.Where(e => e.tris > 0).OrderByDescending(e => e.tris).ToList();
+            var fx = plan.materials.Where(e => e.tris == 0).ToList();
+            Title("On the body (" + mesh.Count + ")");
+            foreach (var e in mesh) MaterialRow(e);
+            if (fx.Count == 0) return;
+            EditorGUILayout.Space(6);
+            if (Fold("matfx", "Particles and effects (" + fx.Count + ")")) foreach (var e in fx) MaterialRow(e);
+        }
+
+        void MaterialRow(MatEntry e)
+        {
+            string why = e.mode == e.recommended ? e.reason : "Recommended: " + MatModeNames[(int)e.recommended] + ". " + e.reason;
+            Row("m:" + e.src.GetInstanceID(), e.mainTex != null ? AssetPreview.GetAssetPreview(e.mainTex) : null, e.src, e.src.name,
+                e.tris > 0 ? e.tris + " tris" : "", why, e.reason.Contains("Check it"),
+                () =>
+                {
+                    var mode = (MatMode)EditorGUILayout.Popup((int)e.mode, MatModeNames, GUILayout.Width(150));
+                    if (mode != e.mode) { e.mode = mode; e.userSet = mode != e.recommended; Changed(); }
+                },
+                e.mode == e.recommended,
+                () => GUILayout.Label(e.src.shader.name + "  ·  used by " + string.Join(", ", e.users.Select(Leaf).ToArray()), EditorStyles.miniLabel));
+            if (e.mode == MatMode.Custom) DrawShaderPicker(e);
         }
 
         void DrawTextures()
         {
             var used = plan.textures.Where(t => t.used).OrderByDescending(t => t.weight).ToList();
-            if (!Section("tex", "Texture sizes on Quest", used.Count)) return;
-            GUILayout.Label("Sizes are spent where they show most (big areas, the face). Only the Android build is affected.", small);
+            float total = used.Sum(t => t.MB(t.size));
+            Hint("Sizes go where they show most (big areas, the face). Only the Android build changes. Total ~" + total.ToString("0.0") + " MB of " + plan.textureBudgetMB.ToString("0") + " MB budget.");
             foreach (var t in used)
             {
-                using (new EditorGUILayout.HorizontalScope(EditorStyles.helpBox))
-                {
-                    GUILayout.Label(AssetPreview.GetAssetPreview(t.tex), GUILayout.Width(32), GUILayout.Height(32));
-                    using (new EditorGUILayout.VerticalScope())
+                var tt = t;
+                Row("t:" + t.tex.GetInstanceID(), AssetPreview.GetAssetPreview(t.tex), t.tex, t.tex.name,
+                    t.sourceSize + " → " + t.size + "  ·  " + t.MB(t.size).ToString("0.00") + " MB" + (t.IsFace ? "  ·  face" : ""),
+                    null, false,
+                    () =>
                     {
-                        Ping(t.tex, t.tex.name + "  ·  source " + t.sourceSize + "  ·  " + t.MB(t.size).ToString("0.00") + " MB");
-                        GUILayout.Label("used by " + string.Join(", ", t.users.Take(4).ToArray()) + (t.users.Count > 4 ? "…" : ""), EditorStyles.miniLabel);
-                    }
-                    var options = new List<string> { "Auto (" + t.recommended + ")" };
-                    var values = new List<int> { -1 };
-                    foreach (var s in Sizes) if (s <= t.sourceSize) { options.Add(s.ToString()); values.Add(s); }
-                    int cur = Mathf.Max(0, values.IndexOf(t.userSize));
-                    int pick = EditorGUILayout.Popup(cur, options.ToArray(), GUILayout.Width(110));
-                    if (pick != cur) { t.userSize = values[pick]; Changed(); }
-                }
+                        var options = new List<string> { "Auto (" + tt.recommended + ")" };
+                        var values = new List<int> { -1 };
+                        foreach (var sz in Sizes) if (sz <= tt.sourceSize) { options.Add(sz.ToString()); values.Add(sz); }
+                        int cur = Mathf.Max(0, values.IndexOf(tt.userSize));
+                        int pick = EditorGUILayout.Popup(cur, options.ToArray(), GUILayout.Width(110));
+                        if (pick != cur) { tt.userSize = values[pick]; Changed(); }
+                    },
+                    t.userSize < 0,
+                    () => GUILayout.Label("Used by " + string.Join(", ", tt.users.ToArray()), small));
             }
         }
 
         void DrawPhysBones()
         {
-            if (!Section("pb", "PhysBones", plan.physBones.Count)) return;
-            GUILayout.Label("Ordered by how much of the mesh they move. Over the Poor limits Quest disables every PhysBone, so the plan stays under them.", small);
+            int kept = plan.physBones.Count(e => e.keep);
+            Hint(kept + " of " + plan.physBones.Count + " kept. Ordered by how much of the mesh they move. Over the Poor limits Quest turns off every PhysBone, so the plan stays under them.");
             foreach (var e in plan.physBones.OrderByDescending(x => x.weight))
             {
-                using (new EditorGUILayout.HorizontalScope(EditorStyles.helpBox))
-                {
-                    int cur = !e.keep ? 0 : e.thin ? 2 : 1;
-                    var opts = e.CanThin
-                        ? new[] { "Remove", "Keep (" + e.transforms + " bones)", "Thin (" + e.thinTransforms + " bones)" }
-                        : new[] { "Remove", "Keep (" + e.transforms + " bones)" };
-                    int pick = EditorGUILayout.Popup(cur, opts, GUILayout.Width(130));
-                    if (pick != cur)
+                var ee = e;
+                string cols = e.keep && e.trimColliders ? e.keptColliders.Count + "/" + e.colliders.Count + " colliders" : e.colliders.Count + " colliders";
+                Row("pb:" + e.key, null, e.pb, Leaf(e.path), e.Transforms + " bones  ·  " + cols, null, false,
+                    () =>
                     {
-                        e.keep = pick > 0;
-                        e.thin = pick == 2;
-                        e.userSet = e.keep != e.recommended || e.thin != e.recommendedThin;
-                        plan.AssignColliders(plan.physBones.Where(x => x.keep).ToList(),
-                            (int)QuestLimits.Limit(Stat.PhysBoneColliders, plan.target), (int)QuestLimits.Limit(Stat.CollisionChecks, plan.target));
-                        plan.FindUnusedBones();
-                        Changed();
-                    }
-                    Ping(e.pb, e.path);
-                    GUILayout.Label((e.keep && e.trimColliders ? e.keptColliders.Count + " of " + e.colliders.Count + " colliders" : e.colliders.Count + " colliders") + " · moves " + e.weight.ToString("0") + " verts"
-                        + (e.thin ? " · every other chain follows its neighbours" : ""), EditorStyles.miniLabel, GUILayout.Width(300));
-                    Recommended(e.keep == e.recommended && e.thin == e.recommendedThin);
-                }
+                        int cur = !ee.keep ? 0 : ee.thin ? 2 : 1;
+                        var opts = ee.CanThin ? new[] { "Remove", "Keep", "Thin (" + ee.thinTransforms + " bones)" } : new[] { "Remove", "Keep" };
+                        int pick = EditorGUILayout.Popup(cur, opts, GUILayout.Width(130));
+                        if (pick != cur)
+                        {
+                            ee.keep = pick > 0;
+                            ee.thin = pick == 2;
+                            ee.userSet = ee.keep != ee.recommended || ee.thin != ee.recommendedThin;
+                            plan.AssignColliders(plan.physBones.Where(x => x.keep).ToList(),
+                                (int)QuestLimits.Limit(Stat.PhysBoneColliders, plan.target), (int)QuestLimits.Limit(Stat.CollisionChecks, plan.target));
+                            plan.FindUnusedBones();
+                            Changed();
+                        }
+                    },
+                    e.keep == e.recommended && e.thin == e.recommendedThin,
+                    () =>
+                    {
+                        GUILayout.Label(ee.path, EditorStyles.miniLabel);
+                        GUILayout.Label("Moves " + ee.weight.ToString("0") + " vertices" + (ee.members.Count > 1 ? "  ·  " + ee.members.Count + " chains merged into one" : "")
+                            + (ee.thin ? "  ·  every other chain follows its neighbours" : ""), small);
+                    });
+            }
+            if (plan.contacts.Count == 0) return;
+            EditorGUILayout.Space(6);
+            Title("Contacts (" + plan.contacts.Count(c => c.keep) + " of " + plan.contacts.Count + " kept)");
+            foreach (var e in plan.contacts.OrderByDescending(x => x.priority))
+            {
+                var ee = e;
+                Row("c:" + e.key, null, e.c, Leaf(e.path), (e.receiver ? "receiver" : "sender") + (string.IsNullOrEmpty(e.parameter) ? "" : "  ·  " + e.parameter), e.reason, false,
+                    () => KeepPopup(ee.keep, k => { ee.keep = k; ee.userSet = k != ee.recommended; Changed(); }),
+                    e.keep == e.recommended,
+                    () => GUILayout.Label(ee.path, EditorStyles.miniLabel));
             }
         }
 
-        void DrawContacts()
+        void KeepPopup(bool keep, System.Action<bool> set)
         {
-            if (!Section("contact", "Contacts", plan.contacts.Count)) return;
-            foreach (var e in plan.contacts.OrderByDescending(x => x.priority))
-            {
-                using (new EditorGUILayout.HorizontalScope(EditorStyles.helpBox))
-                {
-                    bool k = EditorGUILayout.Toggle(e.keep, GUILayout.Width(18));
-                    if (k != e.keep) { e.keep = k; e.userSet = k != e.recommended; Changed(); }
-                    Ping(e.c, (e.receiver ? "Receiver  " : "Sender  ") + e.path);
-                    GUILayout.Label(e.reason, EditorStyles.miniLabel, GUILayout.Width(260));
-                    Recommended(e.keep == e.recommended);
-                }
-            }
+            int pick = EditorGUILayout.Popup(keep ? 0 : 1, new[] { "Keep", "Remove" }, GUILayout.Width(90));
+            if ((pick == 0) != keep) set(pick == 0);
         }
+
+        void DrawContacts() { }
 
         void DrawMeshes()
         {
-            int count = plan.merges.Count + 3;
-            if (!Section("mesh", "Meshes", count)) return;
-            bool strip = EditorGUILayout.ToggleLeft("Remove blend shape normals (smaller download, faces shade the same)", plan.stripBlendShapeNormals);
-            if (strip != plan.stripBlendShapeNormals) { plan.stripBlendShapeNormals = strip; plan.Save(); }
-
+            Title("Clean-up");
             var withUnused = plan.renderers.Where(i => i.unusedShapes != null && i.unusedShapes.Count > 0).ToList();
             int unusedCount = withUnused.Sum(i => i.unusedShapes.Count);
             float unusedMB = withUnused.Sum(i => i.unusedShapesMB);
-            bool rs = EditorGUILayout.ToggleLeft("Remove " + unusedCount + " shape keys nothing animates (~" + unusedMB.ToString("0.0") + " MB before compression)", plan.removeShapes);
-            if (rs != plan.removeShapes) { plan.removeShapes = rs; plan.Save(); }
-            if (plan.scan != null && plan.scan.toolStrings.Count > 0) GUILayout.Label("VRCFury is on this avatar: shape keys it names are kept.", small);
-            else if (plan.removeShapes)
-                foreach (var i in withUnused)
-                    GUILayout.Label(i.path + ": " + string.Join(", ", i.unusedShapes.Take(8).ToArray()) + (i.unusedShapes.Count > 8 ? " … +" + (i.unusedShapes.Count - 8) : ""), EditorStyles.miniLabel);
-            GUILayout.Label("Shape keys turned up on the renderer are baked into the mesh, so the look doesn't change.", small);
-
-            bool rb = EditorGUILayout.ToggleLeft("Remove " + plan.unusedBones.Count + " bones that move nothing", plan.removeBones);
-            if (rb != plan.removeBones) { plan.removeBones = rb; plan.Save(); }
-            if (plan.removeBones && plan.unusedBones.Count > 0)
-                GUILayout.Label(string.Join(", ", plan.unusedBones.Take(12).Select(b => b.name).ToArray()) + (plan.unusedBones.Count > 12 ? " …" : ""), EditorStyles.miniLabel);
-            if (!string.IsNullOrEmpty(plan.lastBones)) GUILayout.Label("Last build: " + plan.lastBones, small);
-
-            foreach (var g in plan.merges)
+            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
             {
-                using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+                bool strip = EditorGUILayout.ToggleLeft(new GUIContent("Remove blend shape normals", "Smaller download; faces shade the same."), plan.stripBlendShapeNormals);
+                if (strip != plan.stripBlendShapeNormals) { plan.stripBlendShapeNormals = strip; plan.Save(); }
+                bool rs = EditorGUILayout.ToggleLeft(new GUIContent("Remove " + unusedCount + " unused shape keys  (~" + unusedMB.ToString("0.0") + " MB)",
+                    "Shape keys nothing animates. Ones turned up on the renderer are baked in, so the look doesn't change."), plan.removeShapes);
+                if (rs != plan.removeShapes) { plan.removeShapes = rs; plan.Save(); }
+                if (plan.scan != null && plan.scan.toolStrings.Count > 0) GUILayout.Label("VRCFury is on this avatar: shape keys it names are kept.", small);
+                else if (plan.removeShapes && withUnused.Count > 0 && Fold("unusedShapes", "    Which shape keys"))
+                    foreach (var i in withUnused)
+                        GUILayout.Label(Leaf(i.path) + ": " + string.Join(", ", i.unusedShapes.Take(8).ToArray()) + (i.unusedShapes.Count > 8 ? " … +" + (i.unusedShapes.Count - 8) : ""), EditorStyles.miniLabel);
+                bool rb = EditorGUILayout.ToggleLeft("Remove " + plan.unusedBones.Count + " bones that move nothing", plan.removeBones);
+                if (rb != plan.removeBones) { plan.removeBones = rb; plan.Save(); }
+                if (plan.removeBones && plan.unusedBones.Count > 0 && Fold("unusedBones", "    Which bones"))
+                    GUILayout.Label(string.Join(", ", plan.unusedBones.Select(b => b.name).ToArray()), small);
+            }
+
+            if (plan.merges.Count > 0)
+            {
+                EditorGUILayout.Space(6);
+                Title("Merge meshes");
+                Hint("Meshes that are always shown and hidden together become one, which saves skinned meshes. Toggles keep working.");
+                foreach (var g in plan.merges)
                 {
-                    using (new EditorGUILayout.HorizontalScope())
-                    {
-                        bool en = EditorGUILayout.ToggleLeft("Merge " + g.members.Count + " meshes into " + g.baseRenderer.name + " (saves " + (g.members.Count - 1) + " skinned meshes)", g.enabled);
-                        if (en != g.enabled) { g.enabled = en; g.userSet = en != g.recommended; Changed(); }
-                        Recommended(g.enabled == g.recommended);
-                    }
-                    GUILayout.Label(g.signature == "" ? "Always visible, so merging can't break a toggle." : "All toggled together by: " + g.signature.Replace("|", ", ").Replace("+", " (on)").Replace("-", " (off)"), small);
-                    GUILayout.Label(string.Join(", ", g.members.Select(m => m.name).ToArray()), EditorStyles.miniLabel);
-                    foreach (var x in g.excluded) GUILayout.Label("Left out: " + x, EditorStyles.miniLabel);
+                    var gg = g;
+                    Row("mg:" + g.key, null, g.baseRenderer, g.members.Count + " meshes → " + g.baseRenderer.name,
+                        g.signature == "" ? "always visible" : "toggled together", null, g.excluded.Count > 0,
+                        () =>
+                        {
+                            int pick = EditorGUILayout.Popup(gg.enabled ? 0 : 1, new[] { "Merge", "Keep apart" }, GUILayout.Width(100));
+                            if ((pick == 0) != gg.enabled) { gg.enabled = pick == 0; gg.userSet = gg.enabled != gg.recommended; Changed(); }
+                        },
+                        g.enabled == g.recommended,
+                        () =>
+                        {
+                            GUILayout.Label(string.Join(", ", gg.members.Select(m => m.name).ToArray()), small);
+                            if (gg.signature != "") GUILayout.Label("Toggled by: " + gg.signature.Replace("|", ", ").Replace("+", " (on)").Replace("-", " (off)"), EditorStyles.miniLabel);
+                            foreach (var x in gg.excluded) GUILayout.Label("Left out: " + x, EditorStyles.miniLabel);
+                        });
                 }
+            }
+            EditorGUILayout.Space(6);
+            DrawTrianglesInner();
+            EditorGUILayout.Space(6);
+            DrawAtlasInner();
+        }
+
+        void DrawTriangles() { }
+
+        void DrawTrianglesInner()
+        {
+            Title("Triangles");
+            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+            {
+                bool r = EditorGUILayout.ToggleLeft("Reduce triangles  (" + plan.totalTris + " now)", plan.reduce);
+                if (r != plan.reduce) { plan.reduce = r; plan.reduceUserSet = true; plan.ComputeRatios(); plan.Save(); }
+                if (!plan.reduce)
+                {
+                    GUILayout.Label(plan.target == Rank.VeryPoor ? "Very Poor has no triangle limit, so this is off unless you want a lighter avatar."
+                        : "Off: the avatar stays above the " + QuestLimits.RankName(plan.target) + " triangle limit.", small);
+                    return;
+                }
+                int t = EditorGUILayout.IntSlider("Target", plan.triTarget, 1000, Mathf.Max(1000, plan.totalTris));
+                if (t != plan.triTarget) { plan.triTarget = t; plan.ComputeRatios(); plan.Save(); }
+                GUILayout.Label("Seams, open edges and face shapes are kept, so some meshes stop short of their share.", small);
+                if (Fold("trisPer", "Per mesh"))
+                    foreach (var info in plan.renderers.Where(i => i.tris > 0).OrderByDescending(i => i.tris))
+                        using (new EditorGUILayout.HorizontalScope())
+                        {
+                            Ping(info.r, Leaf(info.path));
+                            GUILayout.Label(info.tris + " → ~" + Mathf.RoundToInt(info.tris * info.ratio) + (info.headShare > 0.5f ? "  (face, protected)" : ""), EditorStyles.miniLabel, GUILayout.Width(180));
+                        }
             }
         }
 
-        void DrawTriangles()
-        {
-            if (!Section("tris", "Triangles", plan.renderers.Count)) return;
-            bool r = EditorGUILayout.ToggleLeft("Reduce triangles (" + plan.totalTris + " now)", plan.reduce);
-            if (r != plan.reduce) { plan.reduce = r; plan.reduceUserSet = true; plan.ComputeRatios(); plan.Save(); }
-            if (!plan.reduce)
-            {
-                GUILayout.Label(plan.target == Rank.VeryPoor ? "Very Poor has no triangle limit, so this is off unless you want a lighter avatar."
-                    : "Off: the avatar stays above the " + QuestLimits.RankName(plan.target) + " triangle limit.", small);
-                return;
-            }
-            int t = EditorGUILayout.IntSlider("Target", plan.triTarget, 1000, Mathf.Max(1000, plan.totalTris));
-            if (t != plan.triTarget) { plan.triTarget = t; plan.ComputeRatios(); plan.Save(); }
-            GUILayout.Label("Seams, open edges and viseme/blink vertices are kept, so some meshes stop short of their share. Hidden toggle meshes count too.", small);
-            if (!string.IsNullOrEmpty(plan.lastReduction)) GUILayout.Label("Last build: " + plan.lastReduction + " triangles", small);
-            if (plan.lastLayers > 0) GUILayout.Label("Last build: " + plan.lastLayers + " layered surfaces lifted to stop z-fighting", small);
-            foreach (var info in plan.renderers.Where(i => i.tris > 0).OrderByDescending(i => i.tris))
-            {
-                using (new EditorGUILayout.HorizontalScope())
-                {
-                    Ping(info.r, info.path);
-                    GUILayout.Label(info.tris + " → ~" + Mathf.RoundToInt(info.tris * info.ratio) + (info.headShare > 0.5f ? "  (face, protected)" : ""),
-                        EditorStyles.miniLabel, GUILayout.Width(220));
-                }
-            }
-        }
+        void DrawAtlas() { }
 
-        void DrawAtlas()
+        void DrawAtlasInner()
         {
-            if (!Section("atlas", "Texture atlas", plan.materials.Count)) return;
-            using (new EditorGUILayout.HorizontalScope())
+            Title("Texture atlas");
+            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
             {
-                bool a = EditorGUILayout.ToggleLeft("Combine materials that share settings into one texture (fewer material slots)", plan.atlas);
+                bool a = EditorGUILayout.ToggleLeft(new GUIContent("Combine materials into shared textures", "Materials with the same Quest settings share one texture, so there are fewer material slots."), plan.atlas);
                 if (a != plan.atlas) { plan.atlas = a; plan.atlasUserSet = true; Changed(); }
+                var was = plan.atlas;
+                plan.atlas = true;
+                var groups = Atlas.Plan(plan);
+                plan.atlas = was;
+                if (groups.Count == 0) GUILayout.Label("Nothing to combine: no two materials share Quest settings.", small);
+                foreach (var g in groups)
+                    GUILayout.Label("• " + string.Join(" + ", g.materials.Select(m => m.src.name).ToArray()) + "  →  " + g.side
+                        + (g.scale >= 0.99f ? "" : "  (" + Mathf.RoundToInt(g.scale * 100) + "% size)"), small);
+                var notAtlased = new List<string>();
+                foreach (var e in plan.materials) { string why; if (!Atlas.Eligible(e, out why)) notAtlased.Add(e.src.name + ": " + why); }
+                if (notAtlased.Count > 0 && Fold("notAtlas", "Not combined (" + notAtlased.Count + ")"))
+                    foreach (var l in notAtlased) GUILayout.Label(l, EditorStyles.miniLabel);
             }
-            var was = plan.atlas;
-            plan.atlas = true;
-            var groups = Atlas.Plan(plan);
-            plan.atlas = was;
-            foreach (var g in groups)
-            {
-                using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
-                {
-                    GUILayout.Label(string.Join(" + ", g.materials.Select(m => m.src.name).ToArray()) + " → one " + g.side + " texture", wrap);
-                    GUILayout.Label(g.scale >= 0.99f ? "Every texture keeps its planned size."
-                        : "Textures shrink to " + Mathf.RoundToInt(g.scale * 100) + "% of their planned size to fit in " + Atlas.MaxSize + ".", small);
-                }
-            }
-            foreach (var e in plan.materials)
-            {
-                string why;
-                if (!Atlas.Eligible(e, out why)) GUILayout.Label("Not atlased: " + e.src.name + " (" + why + ")", EditorStyles.miniLabel);
-            }
-            if (groups.Count == 0) GUILayout.Label("Nothing to combine: no two materials share Quest settings.", small);
         }
 
         void DrawComponents()
         {
-            if (!Section("comp", "Unsupported or unused parts", plan.components.Count)) return;
-            foreach (var e in plan.components)
+            int rm = plan.components.Count(c => c.remove);
+            Hint(plan.components.Count == 0 ? "Nothing on this avatar is unsupported on Quest." : rm + " of " + plan.components.Count + " parts will be removed. Hover for why.");
+            foreach (var group in plan.components.GroupBy(c => c.type).OrderBy(g => g.Key))
             {
-                using (new EditorGUILayout.HorizontalScope(EditorStyles.helpBox))
+                Title(group.Key + " (" + group.Count() + ")");
+                foreach (var e in group)
                 {
-                    bool rm = EditorGUILayout.Toggle(e.remove, GUILayout.Width(18));
-                    if (rm != e.remove) { e.remove = rm; e.userSet = rm != e.recommended; Changed(); }
-                    Ping(e.c, (e.remove ? "Remove " : "Keep ") + e.type + "  " + e.path);
-                    GUILayout.Label(e.reason, EditorStyles.miniLabel, GUILayout.Width(260));
-                    Recommended(e.remove == e.recommended);
+                    var ee = e;
+                    Row("cp:" + e.key, null, e.c, Leaf(e.path), "", e.reason, false,
+                        () => KeepPopup(!ee.remove, k => { ee.remove = !k; ee.userSet = ee.remove != ee.recommended; Changed(); }),
+                        e.remove == e.recommended,
+                        () => GUILayout.Label(ee.path, EditorStyles.miniLabel));
                 }
             }
         }
@@ -621,6 +947,7 @@ namespace QuestKit
             try { result = QuestBuilder.Build(plan); }
             finally { EditorUtility.ClearProgressBar(); }
             check = UploadCheck.Run(result);
+            tab = Tabs.Length - 1;
             SetPreview(Preview.Render(plan.avatar, result), result.name);
             ShowNotification(new GUIContent("Built " + result.name + (check.HasBlockers ? " (see Upload check)" : "")));
         }

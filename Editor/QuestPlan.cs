@@ -98,7 +98,7 @@ namespace QuestKit
     {
         public Renderer r;
         public string path, signature;
-        public bool blendShapesAnimated, materialsAnimated, neverVisible, layered;
+        public bool blendShapesAnimated, materialsAnimated, neverVisible, layered, sps;
         public int tris;
         public float headShare, ratio = 1f;
         public List<string> unusedShapes;
@@ -238,6 +238,7 @@ namespace QuestKit
                 info.blendShapesAnimated = anim.blendShapePaths.Contains(info.path);
                 info.materialsAnimated = anim.materialPaths.Contains(info.path);
                 info.neverVisible = info.signature == "" && (!r.gameObject.activeInHierarchy || !r.enabled);
+                info.sps = anim.IsSps(root, r.transform);
                 renderers.Add(info);
 
                 Mesh mesh = null;
@@ -245,6 +246,9 @@ namespace QuestKit
                 if (smr != null) { mesh = smr.sharedMesh; foreach (var b in smr.bones) if (b != null) bones.Add(b); }
                 var mf = r.GetComponent<MeshFilter>();
                 if (mf != null && !(r is ParticleSystemRenderer)) mesh = mf.sharedMesh;
+                if (mesh != null && !info.blendShapesAnimated && anim.anyRendererShapes.Count > 0)
+                    for (int s = 0; s < mesh.blendShapeCount && !info.blendShapesAnimated; s++)
+                        info.blendShapesAnimated = anim.anyRendererShapes.Contains(mesh.GetBlendShapeName(s));
                 if (mesh != null)
                 {
                     meshMB += MeshMB(mesh);
@@ -655,6 +659,7 @@ namespace QuestKit
             {
                 var smr = info.r as SkinnedMeshRenderer;
                 if (smr == null || smr.sharedMesh == null || info.neverVisible) continue;
+                if (info.sps) continue;
                 MergeGroup g;
                 if (!bySig.TryGetValue(info.signature, out g))
                 {
@@ -692,7 +697,7 @@ namespace QuestKit
             foreach (var info in renderers)
             {
                 var smr = info.r as SkinnedMeshRenderer;
-                if (smr == null || smr.sharedMesh == null) continue;
+                if (smr == null || smr.sharedMesh == null || info.sps) continue;
                 info.unusedShapes = Cleanup.UnusedShapes(smr.sharedMesh, info.path, anim);
                 if (info.unusedShapes != null && info.unusedShapes.Count > 0) info.unusedShapesMB = Cleanup.ShapesMB(smr.sharedMesh, info.unusedShapes);
             }
@@ -1154,8 +1159,8 @@ namespace QuestKit
         public void ComputeRatios()
         {
             foreach (var i in renderers) i.ratio = 1f;
-            var live = renderers.Where(i => !(i.r is ParticleSystemRenderer) && i.tris > 0 && !i.layered && !i.neverVisible).ToList();
-            int fixedTris = renderers.Where(i => !(i.r is ParticleSystemRenderer) && i.layered && !i.neverVisible).Sum(i => i.tris);
+            var live = renderers.Where(i => !(i.r is ParticleSystemRenderer) && i.tris > 0 && !i.layered && !i.sps && !i.neverVisible).ToList();
+            int fixedTris = renderers.Where(i => !(i.r is ParticleSystemRenderer) && (i.layered || i.sps) && !i.neverVisible).Sum(i => i.tris);
             int target = triTarget - fixedTris;
             if (!reduce || target >= live.Sum(i => i.tris)) return;
             System.Func<RendererInfo, float> weight = i => 1f + 3f * i.headShare;
@@ -1264,6 +1269,8 @@ namespace QuestKit
         public HashSet<string> animatedPaths = new HashSet<string>();
         public bool allShapesUsed;
         public HashSet<string> toolStrings = new HashSet<string>();
+        public HashSet<string> spsPaths = new HashSet<string>();
+        public HashSet<string> anyRendererShapes = new HashSet<string>();
         readonly HashSet<string> animatedMaterialProps = new HashSet<string>();
         public List<string> warnings = new List<string>();
 
@@ -1307,6 +1314,17 @@ namespace QuestKit
                         prefix = rel != null && !string.IsNullOrEmpty(rel.stringValue) ? rel.stringValue : QuestPlan.RelPath(root, c.transform);
                 }
 
+                // A VRCFury Full Controller's paths are relative to the object it sits on.
+                if (vrcFury)
+                {
+                    var over = so.FindProperty("content.rootObjOverride");
+                    prefix = over != null && over.objectReferenceValue is GameObject
+                        ? QuestPlan.RelPath(root, ((GameObject)over.objectReferenceValue).transform)
+                        : QuestPlan.RelPath(root, c.transform);
+                }
+                bool sps = vrcFury && (typeName.Contains("Haptic") || typeName.Contains("Sps") || typeName.Contains("Plug") || typeName.Contains("Socket"));
+                if (sps) spsPaths.Add(QuestPlan.RelPath(root, c.transform));
+
                 bool shapeChanger = toolComponent && typeName.Contains("ShapeChanger");
                 var changedShapes = new HashSet<string>();
                 var changedPaths = new HashSet<string>();
@@ -1314,7 +1332,10 @@ namespace QuestKit
                 while (it.Next(true))
                 {
                     if (vrcFury && it.propertyType == SerializedPropertyType.String && !string.IsNullOrEmpty(it.stringValue))
+                    {
                         toolStrings.Add(it.stringValue);
+                        if (it.name == "blendShape") anyRendererShapes.Add(it.stringValue);
+                    }
                     if (shapeChanger && it.propertyType == SerializedPropertyType.String && it.name == "ShapeName")
                     {
                         if (!string.IsNullOrEmpty(it.stringValue)) changedShapes.Add(it.stringValue);
@@ -1323,8 +1344,18 @@ namespace QuestKit
                     if (it.propertyType == SerializedPropertyType.ObjectReference && it.objectReferenceValue != null)
                     {
                         var o = it.objectReferenceValue;
-                        if (o is RuntimeAnimatorController) AddController((RuntimeAnimatorController)o, prefix, seen);
-                        else if (o is AnimationClip) AddClip((AnimationClip)o, prefix);
+                        if (sps && (o is Renderer || o is GameObject))
+                            spsPaths.Add(QuestPlan.RelPath(root, o is GameObject ? ((GameObject)o).transform : ((Component)o).transform));
+                        if (o is RuntimeAnimatorController)
+                        {
+                            AddController((RuntimeAnimatorController)o, prefix, seen);
+                            if (prefix != "") AddController((RuntimeAnimatorController)o, "", new HashSet<RuntimeAnimatorController>());
+                        }
+                        else if (o is AnimationClip)
+                        {
+                            AddClip((AnimationClip)o, prefix);
+                            if (prefix != "") AddClip((AnimationClip)o, "");
+                        }
                         else if (toolComponent && (o is GameObject || o is Renderer))
                         {
                             var t = o is GameObject ? ((GameObject)o).transform : ((Component)o).transform;
@@ -1400,6 +1431,14 @@ namespace QuestKit
             if (string.IsNullOrEmpty(a)) return b;
             if (string.IsNullOrEmpty(b)) return a;
             return a + "/" + b;
+        }
+
+        // SPS (VRCFury plugs and sockets) bakes its mesh at upload, so it must stay its own renderer.
+        public bool IsSps(Transform root, Transform t)
+        {
+            for (var x = t; x != null && x != root; x = x.parent)
+                if (spsPaths.Contains(QuestPlan.RelPath(root, x))) return true;
+            return false;
         }
 
         // Everything that can turn this object on or off: toggles on itself or any parent.
