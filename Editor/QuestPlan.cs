@@ -103,6 +103,7 @@ namespace QuestKit
         public float headShare, ratio = 1f;
         public List<string> unusedShapes;
         public float unusedShapesMB;
+        public float vertexMB;
     }
 
     public struct StatValue
@@ -261,6 +262,7 @@ namespace QuestKit
                 if (mesh != null)
                 {
                     meshMB += MeshMB(mesh);
+                    info.vertexMB = VertexMB(mesh);
                     for (int s = 0; s < mesh.subMeshCount; s++) info.tris += (int)(mesh.GetIndexCount(s) / 3);
                     if (smr != null && mesh.subMeshCount > 0)
                     {
@@ -367,6 +369,31 @@ namespace QuestKit
                 if (b < bones.Length && bones[b] != null && head.Contains(bones[b])) inHead++;
             }
             return inHead / (float)idx.Length;
+        }
+
+        // The per-vertex part of MeshMB: the only part mesh compression shrinks.
+        public static float VertexMB(Mesh mesh)
+        {
+            long bytes = mesh.vertexCount * 64L;
+            if (mesh.uv2 != null && mesh.uv2.Length > 0) bytes += mesh.vertexCount * 8L;
+            return bytes / (1024f * 1024f);
+        }
+
+        // Rough share of vertex data left after compression, from the romjob test builds
+        // (Medium halved the vertex streams; indices and shape keys are not compressed).
+        // Seam meshes the build keeps uncompressed are not known here, so this is a little low.
+        float CompressionFactor(RendererInfo info)
+        {
+            if (compressExclude.Contains(info.path)) return 1f;
+            var level = meshCompression;
+            if (highForHidden && (!info.r.enabled || !info.r.gameObject.activeInHierarchy)) level = ModelImporterMeshCompression.High;
+            switch (level)
+            {
+                case ModelImporterMeshCompression.Low: return 0.75f;
+                case ModelImporterMeshCompression.Medium: return 0.55f;
+                case ModelImporterMeshCompression.High: return 0.45f;
+                default: return 1f;
+            }
         }
 
         public static float MeshMB(Mesh mesh)
@@ -760,7 +787,9 @@ namespace QuestKit
 
         public float DefaultTextureBudget()
         {
-            float forDownload = (QuestLimits.DownloadCapMB * 0.9f - meshMB * DownloadMeshFactor) / DownloadTextureFactor;
+            // Mesh compression shrinks the vertex streams, which leaves more room for textures.
+            float meshes = meshMB - renderers.Sum(i => i.vertexMB * (1f - CompressionFactor(i)));
+            float forDownload = (QuestLimits.DownloadCapMB * 0.9f - meshes * DownloadMeshFactor) / DownloadTextureFactor;
             float forRank = target == Rank.VeryPoor ? 40f : QuestLimits.Limit(Stat.TextureMemoryMB, target);
             return Mathf.Max(1f, Mathf.Min(forDownload, forRank));
         }
@@ -1120,8 +1149,10 @@ namespace QuestKit
                 var mesh = smr != null ? smr.sharedMesh : mf != null ? mf.sharedMesh : null;
                 if (mesh == null) continue;
                 if (smr != null) s[Stat.SkinnedMeshes]++; else s[Stat.Meshes]++;
-                float mb = MeshMB(mesh) - (removeShapes ? info.unusedShapesMB : 0f);
-                meshTotal += mb * (stripBlendShapeNormals && mesh.blendShapeCount > 0 ? 0.75f : 1f);
+                float vertexMB = VertexMB(mesh);
+                float mb = MeshMB(mesh) - vertexMB - (removeShapes ? info.unusedShapesMB : 0f);
+                mb *= stripBlendShapeNormals && mesh.blendShapeCount > 0 ? 0.75f : 1f;
+                meshTotal += mb + vertexMB * CompressionFactor(info);
                 var mats = info.r.sharedMaterials;
                 for (int i = 0; i < mats.Length && i < mesh.subMeshCount; i++)
                 {
