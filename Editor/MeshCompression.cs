@@ -78,7 +78,7 @@ namespace QuestKit
             if (smr != null)
             {
                 var baked = new Mesh();
-                smr.BakeMesh(baked, true);
+                Skinning.Bake(smr, baked);
                 v = baked.vertices;
                 Object.DestroyImmediate(baked);
                 toWorld = Matrix4x4.TRS(smr.transform.position, smr.transform.rotation, Vector3.one);

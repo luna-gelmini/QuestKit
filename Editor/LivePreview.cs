@@ -144,7 +144,7 @@ namespace QuestKit
             {
                 if (smr.sharedMesh == null) return null;
                 var mesh = new Mesh { hideFlags = HideFlags.HideAndDontSave };
-                smr.BakeMesh(mesh, true);
+                Skinning.Bake(smr, mesh);
                 mesh.RecalculateBounds();
                 m = Matrix4x4.TRS(r.transform.position, r.transform.rotation, Vector3.one);
                 return mesh;
@@ -247,7 +247,7 @@ namespace QuestKit
                 {
                     if (smr.sharedMesh == null) continue;
                     p.mesh = new Mesh { hideFlags = HideFlags.HideAndDontSave };
-                    smr.BakeMesh(p.mesh, true);
+                    Skinning.Bake(smr, p.mesh);
                     p.mesh.RecalculateBounds();
                     p.ownsMesh = true;
                     p.matrix = Matrix4x4.TRS(r.transform.position, r.transform.rotation, Vector3.one);
