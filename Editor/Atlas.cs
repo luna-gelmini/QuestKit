@@ -27,7 +27,7 @@ namespace QuestKit
             float cull = m.HasProperty("_Cull") ? m.GetFloat("_Cull") : 2f;
             var toggles = e.users.Select(u => plan.renderers.FirstOrDefault(i => i.path == u)).Where(i => i != null)
                 .Select(i => i.signature).Distinct().OrderBy(s => s);
-            return e.mode + "|" + QuestBuilder.RampFor(m) + "|" + cull + "|" + string.Join(";", toggles.ToArray());
+            return e.mode + "|" + QuestBuilder.RampFor(m) + "|" + cull + "|" + LilLooks.LookKey(m) + "|" + string.Join(";", toggles.ToArray());
         }
 
         public static bool Eligible(MatEntry e, out string why)

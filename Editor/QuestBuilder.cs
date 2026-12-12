@@ -289,7 +289,10 @@ namespace QuestKit
                 foreach (var t in used) TextureUtil.SetAndroidSize(t.tex, t.size);
                 var detail = DetailTextures(copy).Where(x => !used.Any(u => u.tex == x)).ToList();
                 TextureBackup.Save(folder, detail);
-                foreach (var x in detail) TextureUtil.SetAndroidSize(x, Mathf.Min(512, TextureUtil.SourceSize(x)));
+                // Matcaps are soft lighting lookups: 256 is plenty.
+                var matcaps = new HashSet<Texture>(copy.GetComponentsInChildren<Renderer>(true).SelectMany(r => r.sharedMaterials)
+                    .Where(m => m != null && m.HasProperty("_Matcap")).Select(m => m.GetTexture("_Matcap")).Where(x => x != null));
+                foreach (var x in detail) TextureUtil.SetAndroidSize(x, Mathf.Min(matcaps.Contains(x) ? 256 : 512, TextureUtil.SourceSize(x)));
             }
 
             AssetDatabase.SaveAssets();
@@ -333,7 +336,7 @@ namespace QuestKit
                 foreach (var m in r.sharedMaterials)
                 {
                     if (m == null || !QuestPlan.IsQuestShader(m.shader)) continue;
-                    foreach (var prop in new[] { "_BumpMap", "_MatCap" })
+                    foreach (var prop in new[] { "_BumpMap", "_MatCap", "_Matcap" })
                     {
                         var x = m.HasProperty(prop) ? m.GetTexture(prop) : null;
                         if (x != null && AssetDatabase.Contains(x) && seen.Add(x)) yield return x;
@@ -690,6 +693,10 @@ namespace QuestKit
             var kind = SkinKind(m);
             if (kind == 2) return "ShadowRampFlat";
             if (kind == 1) return "ShadowRampRealisticVerySoft";
+            // Poiyomi: Flat lighting has no shading at all; a weak shadow strength is close to it.
+            if (m.IsKeywordEnabled("_LIGHTINGMODE_FLAT")) return "ShadowRampFlat";
+            if (m.shader.name.ToLowerInvariant().Contains("poiyomi") && m.HasProperty("_ShadowStrength") && m.GetFloat("_ShadowStrength") < 0.5f)
+                return "ShadowRampRealisticVerySoft";
             if (m.HasProperty("_UseShadow"))
             {
                 if (m.GetFloat("_UseShadow") < 0.5f) return "ShadowRampFlat";

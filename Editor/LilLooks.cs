@@ -16,6 +16,7 @@ namespace QuestKit
 
         public static void Apply(Material lil, Material q)
         {
+            if (lil.shader.name.ToLowerInvariant().Contains("poiyomi")) { ApplyPoiyomi(lil, q); return; }
             if (On(lil, "_UseMatCap") && lil.GetTexture("_MatCapTex") != null)
             {
                 q.SetTexture("_Matcap", lil.GetTexture("_MatCapTex"));
@@ -45,6 +46,76 @@ namespace QuestKit
                 if (lil.HasProperty("_BumpScale")) q.SetFloat("_BumpScale", lil.GetFloat("_BumpScale"));
                 q.EnableKeyword("USE_NORMAL_MAPS");
             }
+        }
+
+        // Poiyomi: the stronger of its first two matcaps carries over. Normal maps only when the
+        // material is lit (Flat lighting ignores them, and each one costs download size).
+        static void ApplyPoiyomi(Material p, Material q)
+        {
+            string best = null;
+            float bestStrength = 0f;
+            // Poiyomi's mixed matcap scales with the surface colour (it stays matte on black cloth);
+            // Toon Standard's additive matcap doesn't, so that part is weighted by the albedo.
+            float albedo = Albedo(p);
+            foreach (var suf in new[] { "", "2" })
+            {
+                if (!On(p, "_Matcap" + suf + "Enable") || !p.HasProperty("_Matcap" + suf) || p.GetTexture("_Matcap" + suf) == null) continue;
+                float intensity = p.HasProperty("_Matcap" + suf + "Intensity") ? p.GetFloat("_Matcap" + suf + "Intensity") : 1f;
+                float add = Get(p, "_Matcap" + suf + "Add"), mixed = Get(p, "_Matcap" + suf + "Mixed"), replace = Get(p, "_Matcap" + suf + "Replace");
+                float multiply = Get(p, "_Matcap" + suf + "Multiply");
+                float strength = Mathf.Clamp01(intensity * (add + replace + multiply + mixed * albedo));
+                if (strength > bestStrength) { bestStrength = strength; best = suf; }
+            }
+            if (best != null && bestStrength > 0.02f)
+            {
+                q.SetTexture("_Matcap", p.GetTexture("_Matcap" + best));
+                q.SetFloat("_MatcapStrength", bestStrength);
+                q.SetFloat("_MatcapType", Get(p, "_Matcap" + best + "Multiply") > 0.5f ? 1 : 0);
+                var mask = p.HasProperty("_Matcap" + best + "Mask") ? p.GetTexture("_Matcap" + best + "Mask") : null;
+                if (mask != null) q.SetTexture("_MatcapMask", mask);
+                q.EnableKeyword("USE_MATCAP");
+            }
+            if (!p.IsKeywordEnabled("_LIGHTINGMODE_FLAT") && p.HasProperty("_BumpMap") && p.GetTexture("_BumpMap") != null)
+            {
+                q.SetTexture("_BumpMap", p.GetTexture("_BumpMap"));
+                if (p.HasProperty("_BumpScale")) q.SetFloat("_BumpScale", p.GetFloat("_BumpScale"));
+                q.EnableKeyword("USE_NORMAL_MAPS");
+            }
+        }
+
+        static float Albedo(Material m)
+        {
+            var c = m.HasProperty("_Color") ? m.GetColor("_Color") : Color.white;
+            var tex = m.HasProperty("_MainTex") ? m.GetTexture("_MainTex") : null;
+            float lum = 1f;
+            if (tex != null)
+            {
+                int w, h;
+                var px = TextureUtil.Read(tex, 32, out w, out h);
+                double sum = 0;
+                foreach (var x in px) sum += x.grayscale;
+                lum = (float)(sum / Mathf.Max(1, px.Length));
+            }
+            return lum * c.grayscale;
+        }
+
+        static float Get(Material m, string prop)
+        {
+            return m.HasProperty(prop) ? m.GetFloat(prop) : 0f;
+        }
+
+        // Look settings the atlas must keep apart: materials in one atlas share one Quest material.
+        public static string LookKey(Material m)
+        {
+            var q = new Material(Shader.Find("VRChat/Mobile/Toon Standard"));
+            try
+            {
+                Apply(m, q);
+                var mc = q.IsKeywordEnabled("USE_MATCAP") ? q.GetTexture("_Matcap") : null;
+                return (mc != null ? mc.name + ":" + q.GetFloat("_MatcapStrength").ToString("0.00") + ":" + q.GetFloat("_MatcapType") : "-")
+                    + "|" + (q.IsKeywordEnabled("USE_RIMLIGHT") ? "rim" : "-") + "|" + (q.IsKeywordEnabled("USE_NORMAL_MAPS") ? "bump" : "-");
+            }
+            finally { Object.DestroyImmediate(q); }
         }
 
         // Returns a new texture with lilToon's 2nd and 3rd main layers composited on top, or null

@@ -73,6 +73,10 @@ How it decides:
   shader. A material only marked transparent but with a solid texture converts to Toon Standard,
   and so does a mostly solid cutout (a face or fur with clipped edges), so it doesn't turn
   see-through. Glow only counts when the source shader has emission turned on.
+- **Poiyomi looks:** Flat lighting maps to a flat ramp and a weak shadow strength to a very soft
+  one. The stronger of the first two matcaps carries over; its mixed part is weighted by the surface
+  colour, as Poiyomi's mixed mode is, so black cloth stays matte while hair keeps its sheen. Normal
+  maps carry over only on lit (non-Flat) materials. Matcaps ship at 256 on Quest.
 - **Poiyomi decals and alpha masks:** enabled decal slots (any blend mode, position, scale,
   rotation, decal mask channel) are baked into the Quest base texture. Poiyomi's alpha mask counts
   when judging see-through parts, so masked lashes become a Multiply overlay instead of a solid

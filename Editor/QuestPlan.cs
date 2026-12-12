@@ -500,7 +500,8 @@ namespace QuestKit
                 e.emissive = IsEmissive(m);
                 e.mainTex = MainTexture(m);
                 e.hasExtraMaps = LilLooks.On(m, "_UseBumpMap") && m.GetTexture("_BumpMap") != null
-                    || LilLooks.On(m, "_UseMatCap") && m.HasProperty("_MatCapBlendMask") && m.GetTexture("_MatCapBlendMask") != null;
+                    || LilLooks.On(m, "_UseMatCap") && m.HasProperty("_MatCapBlendMask") && m.GetTexture("_MatCapBlendMask") != null
+                    || LilLooks.LookKey(m).EndsWith("|bump");
                 e.emissionTex = EmissionTexture(m);
                 int maskMode;
                 var alphaMask = AlphaMask(m, out maskMode);
