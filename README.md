@@ -77,6 +77,11 @@ How it decides:
   one. The stronger of the first two matcaps carries over; its mixed part is weighted by the surface
   colour, as Poiyomi's mixed mode is, so black cloth stays matte while hair keeps its sheen. Normal
   maps carry over only on lit (non-Flat) materials. Matcaps ship at 256 on Quest.
+- **PC colour toggles:** FX layers that only animate PC shader settings with no Quest
+  equivalent (Poiyomi decal alpha, hue shift, decal colour) are removed from the Quest copy, with
+  their menu controls and parameters. The first hue radial becomes a colour radial: those meshes
+  get a brightened texture and a darker material colour, so the default look is unchanged and the
+  radial tints them through a hue wheel. Turn off with *Replace PC colour toggles*.
 - **Poiyomi decals and alpha masks:** enabled decal slots (any blend mode, position, scale,
   rotation, decal mask channel) are baked into the Quest base texture. Poiyomi's alpha mask counts
   when judging see-through parts, so masked lashes become a Multiply overlay instead of a solid

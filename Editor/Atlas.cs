@@ -37,6 +37,7 @@ namespace QuestKit
             if (e.mainTex == null) { why = "no texture"; return false; }
             if (!e.uvInRange) { why = "its UVs repeat the texture"; return false; }
             if (e.hasExtraMaps) { why = "uses a normal map or matcap mask"; return false; }
+            if (e.colorScale > 0) { why = "has a colour radial"; return false; }
             return true;
         }
 

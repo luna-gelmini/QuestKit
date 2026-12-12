@@ -795,6 +795,12 @@ namespace QuestKit
             if (c != plan.meshCompression) { plan.meshCompression = c; plan.Save(); }
             bool h = EditorGUILayout.ToggleLeft(new GUIContent("High for meshes hidden by default", "Toggled-off outfits and props get High compression: about 0.1% shape error, a few pixels of UV error."), plan.highForHidden);
             if (h != plan.highForHidden) { plan.highForHidden = h; plan.Save(); }
+            var cr = plan.colorRadials;
+            bool ct = EditorGUILayout.ToggleLeft(new GUIContent("Replace PC colour toggles",
+                "Toggles and radials that only change PC shader settings (decal alpha, hue shift) do nothing on Quest. They are removed with their menu controls; a hue radial becomes a colour radial."), plan.convertColorToggles);
+            if (ct != plan.convertColorToggles) { plan.convertColorToggles = ct; plan.PlanColorRadials(); plan.Save(); }
+            if (ct && cr != null && cr.dead.Count > 0)
+                GUILayout.Label(cr.dead.Count + " PC-only colour layers" + (cr.radial != null ? "; \"" + cr.radial.name + "\" becomes a colour radial on " + cr.radialPaths.Count + " meshes" : ""), small);
             if (Fold("compressExclude", "    Keep uncompressed (" + plan.compressExclude.Count + ")"))
                 foreach (var i in plan.renderers.Where(x => x.r is SkinnedMeshRenderer || x.r is MeshRenderer))
                 {

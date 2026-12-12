@@ -212,6 +212,7 @@ namespace QuestKit
             Directory.CreateDirectory(animFolder);
             AssetDatabase.Refresh();
             AnimationRemap.Apply(copy, plan, mergedPaths, questMats, animFolder);
+            plan.lastColorToggles = ColorRadials.Apply(copy, plan, animFolder);
 
             Progress("Building atlases", 0.72f);
             var groups = Atlas.Plan(plan);
@@ -637,6 +638,18 @@ namespace QuestKit
                     suffix = "_Quest";
                     q.SetTexture("_MainTex", e.MainOrBaked);
                     q.SetColor("_Color", new Color(tint.r, tint.g, tint.b, 1));
+                    if (e.colorScale > 0 && e.MainOrBaked != null)
+                    {
+                        // Colour radial: brighter texture, darker colour, same look until the radial moves.
+                        int cw, ch;
+                        var cpx = TextureUtil.ReadSource(e.MainOrBaked, out cw, out ch);
+                        float k = 1f / e.colorScale;
+                        for (int i = 0; i < cpx.Length; i++) cpx[i] = new Color(Mathf.Clamp01(cpx[i].r * tint.r * k), Mathf.Clamp01(cpx[i].g * tint.g * k), Mathf.Clamp01(cpx[i].b * tint.b * k), cpx[i].a);
+                        var ct = TextureUtil.WritePng(cpx, cw, ch, folder + "/" + Safe(m.name) + "_Colour.png");
+                        TextureUtil.SetAndroidSize(ct, size);
+                        q.SetTexture("_MainTex", ct);
+                        q.SetColor("_Color", new Color(e.colorScale, e.colorScale, e.colorScale, 1));
+                    }
                     LilLooks.Apply(m, q);
                     var ramp = Resources.Load<Texture>("VRChat/" + RampFor(m));
                     if (ramp != null) q.SetTexture("_Ramp", ramp);

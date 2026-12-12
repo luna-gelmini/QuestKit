@@ -26,6 +26,8 @@ namespace QuestKit
         public bool uvInRange = true, hasExtraMaps;
         public Texture bakedMain;
         public bool tintBaked;
+        // Colour radial: texture brightened by 1/colorScale, material colour scaled by colorScale.
+        public float colorScale;
         public Texture MainOrBaked { get { return bakedMain != null ? bakedMain : mainTex; } }
         public List<string> users = new List<string>();
     }
@@ -135,6 +137,10 @@ namespace QuestKit
         // Renderer paths kept uncompressed by hand; meshes meeting another at an open seam are kept automatically.
         public HashSet<string> compressExclude = new HashSet<string>();
         public List<string> lastCompression = new List<string>();
+        // PC-only colour toggles: removed on Quest, hue radials become a colour radial.
+        public bool convertColorToggles = true;
+        public ColorRadials.Result colorRadials;
+        public string lastColorToggles;
         // Options for tools that drive the planner with their own style.
         public float reduceTolerance = 0.004f;
         public bool bakeGlowIntoAtlas, setTextureSizes = true;
@@ -210,6 +216,7 @@ namespace QuestKit
                 if (p.data.TryGet("opt:stripNormals", out v)) p.stripBlendShapeNormals = v == "1";
                 if (p.data.TryGet("opt:meshCompression", out v)) { int c; if (int.TryParse(v, out c)) p.meshCompression = (ModelImporterMeshCompression)c; }
                 if (p.data.TryGet("opt:highForHidden", out v)) p.highForHidden = v == "1";
+                if (p.data.TryGet("opt:colorToggles", out v)) p.convertColorToggles = v == "1";
                 if (p.data.TryGet("opt:compressExclude", out v) && v != "") p.compressExclude = new HashSet<string>(v.Split('\n'));
             }
 
@@ -231,6 +238,7 @@ namespace QuestKit
             else p.textureBudgetMB = p.DefaultTextureBudget();
             uvCache.Clear();
             p.Recommend();
+            p.PlanColorRadials();
             return p;
         }
 
@@ -1319,6 +1327,28 @@ namespace QuestKit
 
         // ---------------------------------------------------------------- persistence
 
+        // Run again after material modes change: only Toon Standard meshes can take the colour radial.
+        public void PlanColorRadials()
+        {
+            foreach (var e in materials) e.colorScale = 0;
+            colorRadials = convertColorToggles ? ColorRadials.Analyze(this) : null;
+            if (colorRadials == null || colorRadials.colorize.Count == 0) return;
+            // One brightening for all colourable materials, so a single colour curve fits them all.
+            float top = 0.05f;
+            foreach (var m in colorRadials.colorize)
+            {
+                var e = Mat(m);
+                if (e == null || e.mainTex == null) continue;
+                int w, h;
+                var px = TextureUtil.Read(e.mainTex, 128, out w, out h);
+                var tint = m.HasProperty("_Color") ? m.GetColor("_Color") : Color.white;
+                var lum = px.Where(c => c.a > 0.1f).Select(c => Mathf.Max(c.r * tint.r, Mathf.Max(c.g * tint.g, c.b * tint.b))).OrderBy(v => v).ToList();
+                if (lum.Count > 0) top = Mathf.Max(top, lum[Mathf.Min(lum.Count - 1, (int)(lum.Count * 0.995f))]);
+            }
+            float scale = Mathf.Max(1f / 8f, top);
+            foreach (var m in colorRadials.colorize) { var e = Mat(m); if (e != null) e.colorScale = scale; }
+        }
+
         public void Save()
         {
             if (data == null)
@@ -1337,6 +1367,7 @@ namespace QuestKit
             data.Set("opt:removeBones", removeBones ? "1" : "0");
             data.Set("opt:keepEdits", keepEdits ? "1" : "0");
             data.Set("opt:meshCompression", ((int)meshCompression).ToString());
+            data.Set("opt:colorToggles", convertColorToggles ? "1" : "0");
             data.Set("opt:highForHidden", highForHidden ? "1" : "0");
             data.Set("opt:compressExclude", string.Join("\n", compressExclude.ToArray()));
             foreach (var e in materials) if (e.userSet) data.Set(e.key, e.mode.ToString());
