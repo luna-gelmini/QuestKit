@@ -44,8 +44,9 @@ After a build the planner also shows:
   out much brighter (red) or darker (blue) on Quest are outlined, with a one-line summary.
 - **Build report:** triangles, material slots, PhysBones, contacts and parameter cost, next to the
   previous build's numbers.
-- **Build to fit:** rebuilds with smaller textures and fewer triangles until the measured download
-  size fits a target in MB.
+- **Build to fit:** rebuilds until the measured download size fits a target in MB. It first turns on
+  mesh compression (Medium, then High for hidden meshes), then lowers textures, and only then
+  reduces triangles.
 - **Keep my edits:** change the Quest copy by hand (delete or toggle objects, move bones, swap
   materials, set shapes, remove components) and every rebuild re-applies those changes. Each edit
   is listed and can be forgotten one by one.
@@ -104,6 +105,16 @@ How it decides:
 - **Unused shape keys and bones:** shape keys no animation, viseme, blink or shape changer uses are
   removed (ones turned up are baked in first). Bones that deform nothing and that no component,
   PhysBone or animation needs are dropped from the bone count and deleted.
+- **Mesh size without decimation:** Quest meshes lose tangents when no material uses a normal map,
+  and extra UV sets and vertex colours the Quest shaders don't read. Unity mesh compression
+  (default Medium) is then set on the generated meshes; PC mesh assets are never touched. Medium
+  keeps positions practically exact, UVs within a pixel at 1024 and normals within about 5°. An
+  optional High setting for meshes hidden by default saves a little more (about 0.1-0.6% shape
+  error, up to 3 px UV, about 11° normals). Meshes whose open edge meets another mesh's (a separate
+  head and body at the neck) stay uncompressed so no crack opens, and any renderer can be excluded
+  by hand. Compression only happens in the built bundle, so the preview can't show it: each build
+  packs the compressed meshes into a throwaway Windows bundle, loads them back and reports the
+  largest position, UV and normal change per mesh in the Meshes tab and the Console.
 - **Merging:** meshes are only grouped when the same toggles control all of them, so toggles keep
   working. A mesh whose material is swapped by an animation, or a second mesh with animated blend
   shapes, is left out. Merging also combines slots that share a material.

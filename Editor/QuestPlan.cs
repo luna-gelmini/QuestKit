@@ -127,6 +127,12 @@ namespace QuestKit
         public int lastEdits;
         public bool keepEdits = true;
         public bool removeShapes = true, removeBones = true;
+        // Vertex compression of the generated meshes, applied when they are saved.
+        public ModelImporterMeshCompression meshCompression = ModelImporterMeshCompression.Medium;
+        public bool highForHidden;
+        // Renderer paths kept uncompressed by hand; meshes meeting another at an open seam are kept automatically.
+        public HashSet<string> compressExclude = new HashSet<string>();
+        public List<string> lastCompression = new List<string>();
         // Options for tools that drive the planner with their own style.
         public float reduceTolerance = 0.004f;
         public bool bakeGlowIntoAtlas, setTextureSizes = true;
@@ -200,6 +206,9 @@ namespace QuestKit
                 if (!string.IsNullOrEmpty(p.data.outputName)) p.outputName = p.data.outputName;
                 string v = null;
                 if (p.data.TryGet("opt:stripNormals", out v)) p.stripBlendShapeNormals = v == "1";
+                if (p.data.TryGet("opt:meshCompression", out v)) { int c; if (int.TryParse(v, out c)) p.meshCompression = (ModelImporterMeshCompression)c; }
+                if (p.data.TryGet("opt:highForHidden", out v)) p.highForHidden = v == "1";
+                if (p.data.TryGet("opt:compressExclude", out v) && v != "") p.compressExclude = new HashSet<string>(v.Split('\n'));
             }
 
             var anim = new AnimationScan(avatar);
@@ -1242,6 +1251,9 @@ namespace QuestKit
             data.Set("opt:removeShapes", removeShapes ? "1" : "0");
             data.Set("opt:removeBones", removeBones ? "1" : "0");
             data.Set("opt:keepEdits", keepEdits ? "1" : "0");
+            data.Set("opt:meshCompression", ((int)meshCompression).ToString());
+            data.Set("opt:highForHidden", highForHidden ? "1" : "0");
+            data.Set("opt:compressExclude", string.Join("\n", compressExclude.ToArray()));
             foreach (var e in materials) if (e.userSet) data.Set(e.key, e.mode.ToString());
             foreach (var e in materials) if (e.mode == MatMode.Custom && !string.IsNullOrEmpty(e.customShader)) data.Set(e.key + "|shader", e.customShader);
             foreach (var e in textures) if (e.userSize > 0) data.Set(e.key, e.userSize.ToString());

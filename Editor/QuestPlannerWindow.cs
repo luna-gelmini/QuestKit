@@ -786,6 +786,30 @@ namespace QuestKit
 
         void DrawContacts() { }
 
+        void DrawCompression()
+        {
+            EditorGUILayout.Space(4);
+            GUILayout.Label("Unused tangents, extra UVs and vertex colours are always removed from Quest meshes.", small);
+            var c = (ModelImporterMeshCompression)EditorGUILayout.EnumPopup(new GUIContent("Mesh compression",
+                "Smaller download without decimation. Medium keeps positions exact and UVs within a pixel. Meshes that meet another mesh at an open seam stay uncompressed."), plan.meshCompression);
+            if (c != plan.meshCompression) { plan.meshCompression = c; plan.Save(); }
+            bool h = EditorGUILayout.ToggleLeft(new GUIContent("High for meshes hidden by default", "Toggled-off outfits and props get High compression: about 0.1% shape error, a few pixels of UV error."), plan.highForHidden);
+            if (h != plan.highForHidden) { plan.highForHidden = h; plan.Save(); }
+            if (Fold("compressExclude", "    Keep uncompressed (" + plan.compressExclude.Count + ")"))
+                foreach (var i in plan.renderers.Where(x => x.r is SkinnedMeshRenderer || x.r is MeshRenderer))
+                {
+                    bool ex = plan.compressExclude.Contains(i.path);
+                    bool nx = EditorGUILayout.ToggleLeft("    " + i.path, ex, EditorStyles.miniLabel);
+                    if (nx != ex) { if (nx) plan.compressExclude.Add(i.path); else plan.compressExclude.Remove(i.path); plan.Save(); }
+                }
+            if (plan.lastCompression.Count > 0)
+            {
+                GUILayout.Label(plan.lastCompression[0], small);
+                if (plan.lastCompression.Count > 1 && Fold("compressReport", "    Per mesh"))
+                    foreach (var l in plan.lastCompression.Skip(1)) GUILayout.Label(l, EditorStyles.miniLabel);
+            }
+        }
+
         void DrawMeshes()
         {
             Title("Clean-up");
@@ -807,6 +831,7 @@ namespace QuestKit
                 if (rb != plan.removeBones) { plan.removeBones = rb; plan.Save(); }
                 if (plan.removeBones && plan.unusedBones.Count > 0 && Fold("unusedBones", "    Which bones"))
                     GUILayout.Label(string.Join(", ", plan.unusedBones.Select(b => b.name).ToArray()), small);
+                DrawCompression();
             }
 
             if (plan.merges.Count > 0)

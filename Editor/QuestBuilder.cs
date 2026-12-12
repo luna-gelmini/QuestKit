@@ -247,15 +247,30 @@ namespace QuestKit
             }
 
             Progress("Saving meshes", 0.75f);
+            var seams = plan.meshCompression != ModelImporterMeshCompression.Off || plan.highForHidden ? MeshCompression.SharedSeams(copy) : new HashSet<Renderer>();
+            var compressed = new List<KeyValuePair<Renderer, string>>();
+            int levelsOff = 0;
             foreach (var r in copy.GetComponentsInChildren<Renderer>(true))
             {
                 var smr = r as SkinnedMeshRenderer;
                 var mf = r.GetComponent<MeshFilter>();
                 var mesh = smr != null ? smr.sharedMesh : mf != null ? mf.sharedMesh : null;
+                // Only meshes this build made are touched; PC mesh assets are never changed.
                 if (mesh == null || AssetDatabase.Contains(mesh)) continue;
-                if (r.sharedMaterials.All(m => m != null && UsesUV0Only(m.shader))) StripExtraVertexData(mesh);
-                var path = AssetDatabase.GenerateUniqueAssetPath(folder + "/Meshes/" + Safe(QuestPlan.RelPath(copy.transform, r.transform)) + ".asset");
+                if (r.sharedMaterials.All(m => m != null && UsesUV0Only(m.shader)))
+                {
+                    StripExtraVertexData(mesh);
+                    // Tangents only feed normal maps.
+                    if (!r.sharedMaterials.Any(m => m.HasProperty("_BumpMap") && m.GetTexture("_BumpMap") != null) && mesh.HasVertexAttribute(UnityEngine.Rendering.VertexAttribute.Tangent))
+                        mesh.tangents = new Vector4[0];
+                }
+                var relPath = QuestPlan.RelPath(copy.transform, r.transform);
+                var level = MeshCompression.LevelFor(plan, r, relPath, seams);
+                if (level == ModelImporterMeshCompression.Off && (plan.compressExclude.Contains(relPath) || seams.Contains(r))) levelsOff++;
+                MeshUtility.SetMeshCompression(mesh, level);
+                var path = AssetDatabase.GenerateUniqueAssetPath(folder + "/Meshes/" + Safe(relPath) + ".asset");
                 AssetDatabase.CreateAsset(mesh, path);
+                if (level != ModelImporterMeshCompression.Off) compressed.Add(new KeyValuePair<Renderer, string>(r, path));
             }
 
             if (plan.setTextureSizes)
@@ -270,6 +285,16 @@ namespace QuestKit
             }
 
             AssetDatabase.SaveAssets();
+            plan.lastCompression.Clear();
+            if (compressed.Count > 0)
+            {
+                // Compression only happens when the bundle is built, so the preview can't show it:
+                // build the meshes for real and measure what changed.
+                Progress("Checking mesh compression", 0.9f);
+                plan.lastCompression = MeshCompression.Verify(compressed, copy.transform);
+                if (levelsOff > 0) plan.lastCompression.Insert(1, levelsOff + " mesh(es) kept uncompressed (shared seam or excluded): " + string.Join(", ", seams.Select(x => x.name).Concat(plan.compressExclude.Select(x => x.Substring(x.LastIndexOf('/') + 1))).Distinct().ToArray()));
+                Debug.Log("Quest Kit mesh compression check:\n" + string.Join("\n", plan.lastCompression.ToArray()));
+            }
             EditorUtility.ClearProgressBar();
             if (afterBuild != null) afterBuild(copy);
             IgnoreNewChildren();
@@ -390,10 +415,21 @@ namespace QuestKit
                 float mb = bytes / (1024f * 1024f);
                 Report.SetMeasured(FolderFor(plan.outputName), mb);
                 log.Add("Try " + attempt + ": texture budget " + plan.textureBudgetMB.ToString("0.0") + " MB, "
-                    + (plan.reduce ? plan.triTarget + " triangles" : "no reduction") + " -> " + mb.ToString("0.00") + " MB");
+                    + (plan.reduce ? plan.triTarget + " triangles" : "no reduction") + ", " + plan.meshCompression + " compression" + (plan.highForHidden ? " (High hidden)" : "") + " -> " + mb.ToString("0.00") + " MB");
                 if (mb <= targetMB) return copy;
                 float f = targetMB / mb * 0.95f;
-                if (plan.textureBudgetMB > 4f)
+                // Compression costs nothing visible, so it goes before smaller textures or decimation.
+                if (plan.meshCompression < ModelImporterMeshCompression.Medium)
+                {
+                    plan.meshCompression = ModelImporterMeshCompression.Medium;
+                    log.Add("  next: Medium mesh compression");
+                }
+                else if (!plan.highForHidden)
+                {
+                    plan.highForHidden = true;
+                    log.Add("  next: High compression on meshes hidden by default");
+                }
+                else if (plan.textureBudgetMB > 4f)
                 {
                     plan.textureBudgetMB = Mathf.Max(4f, plan.textureBudgetMB * f);
                     plan.FitTextures();

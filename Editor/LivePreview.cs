@@ -395,6 +395,7 @@ namespace QuestKit
             add("g:shapes", "Unused shape keys", plan.removeShapes ? "removed" : "kept", null, false);
             add("g:bones", "Unused bones", plan.removeBones ? "removed" : "kept", null, false);
             add("g:normals", "Blend shape normals", plan.stripBlendShapeNormals ? "removed" : "kept", null, false);
+            add("g:compress", "Mesh compression", plan.meshCompression + (plan.highForHidden ? ", High when hidden" : "") + " (build only, see check)", null, false);
             add("g:rank", "Target", QuestLimits.RankName(plan.target), null, false);
             add("g:budget", "Texture budget", plan.textureBudgetMB.ToString("0") + " MB", null, false);
             return d;
