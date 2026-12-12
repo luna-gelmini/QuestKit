@@ -55,7 +55,8 @@ namespace QuestKit
             var layers = new[] { "2nd", "3rd" };
             bool any = false;
             foreach (var l in layers) any |= Bakeable(m, l);
-            if (!any) return null;
+            var decals = PoiDecals(m);
+            if (!any && decals.Count == 0) return null;
 
             int w, h;
             var px = TextureUtil.ReadSource(main, out w, out h);
@@ -86,10 +87,88 @@ namespace QuestKit
                         px[y * w + x] = new Color(Mathf.Lerp(b.r, r.r, a), Mathf.Lerp(b.g, r.g, a), Mathf.Lerp(b.b, r.b, a), b.a);
                     }
             }
+            foreach (var d in decals) BakePoiDecal(m, d, px, w, h);
             var path = folder + "/" + QuestBuilder.Safe(m.name) + "_Layers.png";
             var baked = TextureUtil.WritePng(px, w, h, path);
             TextureUtil.SetAndroidSize(baked, size);
             return baked;
+        }
+
+        // Poiyomi decal slots (0-3) that show: enabled, with some blend alpha. An empty texture slot
+        // is white in Poiyomi, so a decal without a texture is a flat colour.
+        static System.Collections.Generic.List<string> PoiDecals(Material m)
+        {
+            var list = new System.Collections.Generic.List<string>();
+            if (!m.shader.name.ToLowerInvariant().Contains("poiyomi")) return list;
+            foreach (var suf in new[] { "", "1", "2", "3" })
+            {
+                if (!On(m, "_DecalEnabled" + suf) || !m.HasProperty("_DecalTexture" + suf)) continue;
+                if (m.HasProperty("_DecalBlendAlpha" + suf) && m.GetFloat("_DecalBlendAlpha" + suf) <= 0.001f) continue;
+                list.Add(suf);
+            }
+            return list;
+        }
+
+        static void BakePoiDecal(Material m, string suf, Color[] px, int w, int h)
+        {
+            string idx = suf == "" ? "0" : suf;
+            var tex = m.GetTexture("_DecalTexture" + suf);
+            var color = m.HasProperty("_DecalColor" + suf) ? m.GetColor("_DecalColor" + suf) : Color.white;
+            float alpha = m.HasProperty("_DecalBlendAlpha" + suf) ? m.GetFloat("_DecalBlendAlpha" + suf) : 1f;
+            int mode = m.HasProperty("_DecalBlendType" + suf) ? (int)m.GetFloat("_DecalBlendType" + suf) : 0;
+            var pos = m.HasProperty("_DecalPosition" + suf) ? (Vector2)m.GetVector("_DecalPosition" + suf) : new Vector2(0.5f, 0.5f);
+            var scale = m.HasProperty("_DecalScale" + suf) ? (Vector2)m.GetVector("_DecalScale" + suf) : Vector2.one;
+            float rot = m.HasProperty("_DecalRotation" + suf) ? m.GetFloat("_DecalRotation" + suf) * Mathf.Deg2Rad : 0f;
+            bool tiled = On(m, "_DecalTiled" + suf);
+            var st = m.HasProperty("_DecalTexture" + suf + "_ST") ? m.GetVector("_DecalTexture" + suf + "_ST") : new Vector4(1, 1, 0, 0);
+            scale.x = Mathf.Abs(scale.x) < 1e-5f ? 1e-5f : scale.x;
+            scale.y = Mathf.Abs(scale.y) < 1e-5f ? 1e-5f : scale.y;
+
+            int tw = 1, th = 1, mw = 1, mh = 1;
+            Color[] tp = tex != null ? TextureUtil.Pixels(tex, Mathf.Max(w, h), out tw, out th) : new[] { Color.white };
+            var maskTex = m.HasProperty("_DecalMask") ? m.GetTexture("_DecalMask") : null;
+            Color[] mp = maskTex != null ? TextureUtil.Pixels(maskTex, Mathf.Max(w, h), out mw, out mh) : null;
+            int ch = m.HasProperty("_Decal" + idx + "MaskChannel") ? (int)m.GetFloat("_Decal" + idx + "MaskChannel") : 0;
+            float cs = Mathf.Cos(rot), sn = Mathf.Sin(rot);
+
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                {
+                    float u = (x + 0.5f) / w - pos.x, v = (y + 0.5f) / h - pos.y;
+                    float du = (u * cs - v * sn) / scale.x + 0.5f, dv = (u * sn + v * cs) / scale.y + 0.5f;
+                    if (!tiled && (du < 0 || du > 1 || dv < 0 || dv > 1)) continue;
+                    du = du * st.x + st.z; dv = dv * st.y + st.w;
+                    if (tiled) { du = Frac(du); dv = Frac(dv); }
+                    else { du = Mathf.Clamp01(du); dv = Mathf.Clamp01(dv); }
+                    var c = tp[Mathf.Min(th - 1, (int)(dv * th)) * tw + Mathf.Min(tw - 1, (int)(du * tw))] * color;
+                    float a = c.a * alpha;
+                    if (mp != null)
+                    {
+                        var mc = mp[Mathf.Min(mh - 1, (int)((y + 0.5f) / h * mh)) * mw + Mathf.Min(mw - 1, (int)((x + 0.5f) / w * mw))];
+                        a *= ch == 1 ? mc.g : ch == 2 ? mc.b : ch == 3 ? mc.a : mc.r;
+                    }
+                    if (a <= 0) continue;
+                    var b = px[y * w + x];
+                    Color r;
+                    switch (mode)
+                    {
+                        case 1: r = new Color(Mathf.Min(b.r, c.r), Mathf.Min(b.g, c.g), Mathf.Min(b.b, c.b)); break;
+                        case 2: r = b * c; break;
+                        case 5: r = new Color(Mathf.Max(b.r, c.r), Mathf.Max(b.g, c.g), Mathf.Max(b.b, c.b)); break;
+                        case 6: r = Color.white - (Color.white - b) * (Color.white - c); break;
+                        case 7: r = b - c; break;
+                        case 8: r = b + c; break;
+                        case 9: r = new Color(Overlay(b.r, c.r), Overlay(b.g, c.g), Overlay(b.b, c.b)); break;
+                        default: r = c; break;
+                    }
+                    a = Mathf.Clamp01(a);
+                    px[y * w + x] = new Color(Mathf.Clamp01(Mathf.Lerp(b.r, r.r, a)), Mathf.Clamp01(Mathf.Lerp(b.g, r.g, a)), Mathf.Clamp01(Mathf.Lerp(b.b, r.b, a)), b.a);
+                }
+        }
+
+        static float Overlay(float b, float c)
+        {
+            return b < 0.5f ? 2 * b * c : 1 - 2 * (1 - b) * (1 - c);
         }
 
         static float Frac(float f)

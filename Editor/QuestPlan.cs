@@ -422,6 +422,40 @@ namespace QuestKit
             return bytes / (1024f * 1024f);
         }
 
+        // Poiyomi's alpha mask (lashes, lace): the texture and how it combines with the main alpha.
+        public static Texture AlphaMask(Material m, out int mode)
+        {
+            mode = m.HasProperty("_MainAlphaMaskMode") ? (int)m.GetFloat("_MainAlphaMaskMode") : 0;
+            if (mode == 0 || !m.HasProperty("_AlphaMask")) return null;
+            return m.GetTexture("_AlphaMask");
+        }
+
+        // Applies the alpha mask to pixels read at w x h; with no main texture, pass white pixels.
+        public static void ApplyAlphaMask(Material m, Color[] px, int w, int h)
+        {
+            int mode;
+            var mask = AlphaMask(m, out mode);
+            if (mask == null) return;
+            int mw, mh;
+            var mp = TextureUtil.Read(mask, Mathf.Max(w, h), out mw, out mh);
+            bool invert = m.HasProperty("_AlphaMaskInvert") && m.GetFloat("_AlphaMaskInvert") > 0.5f;
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                {
+                    float k = mp[Mathf.Min(mh - 1, y * mh / h) * mw + Mathf.Min(mw - 1, x * mw / w)].r;
+                    if (invert) k = 1 - k;
+                    var c = px[y * w + x];
+                    switch (mode)
+                    {
+                        case 1: c.a = k; break;
+                        case 2: c.a *= k; break;
+                        case 3: c.a = Mathf.Clamp01(c.a + k); break;
+                        case 4: c.a = Mathf.Clamp01(c.a - k); break;
+                    }
+                    px[y * w + x] = c;
+                }
+        }
+
         public static Texture MainTexture(Material m)
         {
             if (m.HasProperty("_MainTex")) return m.GetTexture("_MainTex");
@@ -467,10 +501,15 @@ namespace QuestKit
                 e.hasExtraMaps = LilLooks.On(m, "_UseBumpMap") && m.GetTexture("_BumpMap") != null
                     || LilLooks.On(m, "_UseMatCap") && m.HasProperty("_MatCapBlendMask") && m.GetTexture("_MatCapBlendMask") != null;
                 e.emissionTex = EmissionTexture(m);
-                if (e.mainTex != null)
+                int maskMode;
+                var alphaMask = AlphaMask(m, out maskMode);
+                if (e.mainTex != null || alphaMask != null)
                 {
                     int w, h;
-                    var px = TextureUtil.Read(e.mainTex, 256, out w, out h);
+                    Color[] px;
+                    if (e.mainTex != null) px = TextureUtil.Read(e.mainTex, 256, out w, out h);
+                    else { w = h = 256; px = new Color[w * h]; for (int i = 0; i < px.Length; i++) px[i] = m.HasProperty("_Color") ? m.GetColor("_Color") : Color.white; }
+                    ApplyAlphaMask(m, px, w, h);
                     int clear = 0;
                     double lum = 0, wsum = 0;
                     foreach (var c in px)
@@ -840,6 +879,19 @@ namespace QuestKit
             }
         }
 
+        // How much light the emission really adds: colour x strength x the emission map's lit pixels.
+        // A dark part with a faint glow (an iris over a white eye) reads as its colour, not as light.
+        static float GlowStrength(MatEntry e)
+        {
+            float g = QuestBuilder.EmissionColorFor(e.src).maxColorComponent;
+            if (e.emissionTex == null) return g;
+            int w, h;
+            var px = TextureUtil.Read(e.emissionTex, 64, out w, out h);
+            double sum = 0; int n = 0;
+            foreach (var c in px) { float v = c.maxColorComponent * c.a; if (v > 0.02f) { sum += v; n++; } }
+            return n > 0 ? g * (float)(sum / n) : 0f;
+        }
+
         void RecommendMaterial(MatEntry e)
         {
             var m = e.src;
@@ -853,7 +905,7 @@ namespace QuestKit
                     e.recommended = MatMode.ToonStandard;
                     e.reason = "Mostly solid cutout part (face, fur, lace): Quest can't cut out pixels, so the edges turn solid. Additive or Multiply would make the whole surface see-through. Check it";
                 }
-                else if (e.emissive || e.brightness > 0.6f)
+                else if (e.brightness > 0.6f || (e.emissive && (e.brightness >= 0.45f || GlowStrength(e) > 1f)))
                 {
                     e.recommended = MatMode.Additive;
                     e.reason = "Bright " + kind + " part (glow, highlight): Additive adds its light on top. Quest has no alpha blending";

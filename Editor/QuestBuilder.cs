@@ -550,10 +550,20 @@ namespace QuestKit
                     bool add = e.mode == MatMode.Additive;
                     q = new Material(Shader.Find(add ? "VRChat/Mobile/Particles/Additive" : "VRChat/Mobile/Particles/Multiply"));
                     suffix = add ? "_Additive" : "_Multiply";
-                    if (e.mainTex != null)
+                    int maskMode;
+                    if (e.mainTex != null || QuestPlan.AlphaMask(m, out maskMode) != null)
                     {
                         int w, h;
-                        var px = TextureUtil.ReadSource(e.MainOrBaked, out w, out h);
+                        Color[] px;
+                        if (e.mainTex != null) px = TextureUtil.ReadSource(e.MainOrBaked, out w, out h);
+                        else
+                        {
+                            // No main texture: the colour alone, shaped by the alpha mask.
+                            w = h = 512;
+                            px = new Color[w * h];
+                            for (int i = 0; i < px.Length; i++) px[i] = Color.white;
+                        }
+                        QuestPlan.ApplyAlphaMask(m, px, w, h);
                         Color glow = add && e.emissive ? EmissionColorFor(m) : Color.black;
                         float cutoff = e.cutout && !e.transparent && m.HasProperty("_Cutoff") ? m.GetFloat("_Cutoff") : -1f;
                         Color[] glowMap = null;
@@ -569,7 +579,7 @@ namespace QuestKit
                             var c = px[i] * tint;
                             float a = px[i].a * tint.a;
                             if (cutoff >= 0) a = a >= cutoff ? 1f : 0f;
-                            if (glowMap != null) c = Color.black;
+                            // The part's own colour stays (an iris over a dark eye); the glow map only adds light.
                             var g = glow * (glowMap != null ? glowMap[i].grayscale : 0.5f) * a;
                             px[i] = add
                                 ? new Color(Mathf.Clamp01(c.r * a + g.r), Mathf.Clamp01(c.g * a + g.g), Mathf.Clamp01(c.b * a + g.b), 1)

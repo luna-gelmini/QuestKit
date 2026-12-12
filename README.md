@@ -73,6 +73,11 @@ How it decides:
   shader. A material only marked transparent but with a solid texture converts to Toon Standard,
   and so does a mostly solid cutout (a face or fur with clipped edges), so it doesn't turn
   see-through. Glow only counts when the source shader has emission turned on.
+- **Poiyomi decals and alpha masks:** enabled decal slots (any blend mode, position, scale,
+  rotation, decal mask channel) are baked into the Quest base texture. Poiyomi's alpha mask counts
+  when judging see-through parts, so masked lashes become a Multiply overlay instead of a solid
+  sheet. A dark see-through part with only a faint glow (an iris) becomes Multiply, which keeps its
+  colour over a white eye; Additive would wash it out.
 - **Layered surfaces:** a surface lying directly on another (decals, makeup, clothing over skin) is
   lifted slightly along its normals so it doesn't z-fight on Quest.
 - **Texture sizes:** the budget comes from the 10 MB Quest download limit minus the meshes. Every
