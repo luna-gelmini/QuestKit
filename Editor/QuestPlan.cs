@@ -25,6 +25,7 @@ namespace QuestKit
         public Texture mainTex, emissionTex;
         public bool uvInRange = true, hasExtraMaps;
         public Texture bakedMain;
+        public bool tintBaked;
         public Texture MainOrBaked { get { return bakedMain != null ? bakedMain : mainTex; } }
         public List<string> users = new List<string>();
     }

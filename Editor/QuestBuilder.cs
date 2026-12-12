@@ -103,7 +103,7 @@ namespace QuestKit
                 e.bakedMain = null;
                 if (e.mode == MatMode.Drop || e.mode == MatMode.Keep || e.mode == MatMode.Hidden) continue;
                 var tex = plan.Tex(e.mainTex);
-                e.bakedMain = LilLooks.BakeLayers(e.src, e.mainTex, folder, tex != null ? tex.size : 1024);
+                e.bakedMain = LilLooks.BakeLayers(e.src, e.mainTex, folder, tex != null ? tex.size : 1024, out e.tintBaked);
             }
 
             Progress("Converting materials", 0.2f);
@@ -255,17 +255,25 @@ namespace QuestKit
                 var smr = r as SkinnedMeshRenderer;
                 var mf = r.GetComponent<MeshFilter>();
                 var mesh = smr != null ? smr.sharedMesh : mf != null ? mf.sharedMesh : null;
-                // Only meshes this build made are touched; PC mesh assets are never changed.
-                if (mesh == null || AssetDatabase.Contains(mesh)) continue;
-                if (r.sharedMaterials.All(m => m != null && UsesUV0Only(m.shader)))
-                {
-                    StripExtraVertexData(mesh);
-                    // Tangents only feed normal maps.
-                    if (!r.sharedMaterials.Any(m => m.HasProperty("_BumpMap") && m.GetTexture("_BumpMap") != null) && mesh.HasVertexAttribute(UnityEngine.Rendering.VertexAttribute.Tangent))
-                        mesh.tangents = new Vector4[0];
-                }
+                if (mesh == null) continue;
                 var relPath = QuestPlan.RelPath(copy.transform, r.transform);
                 var level = MeshCompression.LevelFor(plan, r, relPath, seams);
+                bool questShaders = r.sharedMaterials.All(m => m != null && UsesUV0Only(m.shader));
+                // Tangents only feed normal maps.
+                bool dropTangents = !r.sharedMaterials.Any(m => m != null && m.HasProperty("_BumpMap") && m.GetTexture("_BumpMap") != null)
+                    && mesh.HasVertexAttribute(UnityEngine.Rendering.VertexAttribute.Tangent);
+                if (AssetDatabase.Contains(mesh))
+                {
+                    // A PC mesh asset the build left alone: copy it when there is something to save, never edit it.
+                    bool saves = level != ModelImporterMeshCompression.Off || dropTangents || (questShaders && HasExtraVertexData(mesh, r.sharedMaterials));
+                    if (!saves || !mesh.isReadable) continue;
+                    var copyMesh = Object.Instantiate(mesh);
+                    copyMesh.name = mesh.name + "_Quest";
+                    if (smr != null) smr.sharedMesh = copyMesh; else mf.sharedMesh = copyMesh;
+                    mesh = copyMesh;
+                }
+                if (questShaders) StripExtraVertexData(mesh, r.sharedMaterials);
+                if (dropTangents) mesh.tangents = new Vector4[0];
                 if (level == ModelImporterMeshCompression.Off && (plan.compressExclude.Contains(relPath) || seams.Contains(r))) levelsOff++;
                 MeshUtility.SetMeshCompression(mesh, level);
                 var path = AssetDatabase.GenerateUniqueAssetPath(folder + "/Meshes/" + Safe(relPath) + ".asset");
@@ -507,17 +515,19 @@ namespace QuestKit
             if (e.mode == MatMode.Drop || e.mode == MatMode.Hidden) return null;
             if (e.mode == MatMode.Keep) return e.src;
             var wasBaked = e.bakedMain;
+            var wasTint = e.tintBaked;
             TextureUtil.InMemory = true;
             try
             {
                 var tex = plan.Tex(e.mainTex);
-                e.bakedMain = LilLooks.BakeLayers(e.src, e.mainTex, "Assets/_QuestKitPreview", tex != null ? tex.size : 1024);
+                e.bakedMain = LilLooks.BakeLayers(e.src, e.mainTex, "Assets/_QuestKitPreview", tex != null ? tex.size : 1024, out e.tintBaked);
                 return MakeMaterial(plan, e, "Assets/_QuestKitPreview");
             }
             finally
             {
                 TextureUtil.InMemory = false;
                 e.bakedMain = wasBaked;
+                e.tintBaked = wasTint;
             }
         }
 
@@ -528,6 +538,7 @@ namespace QuestKit
             Material q;
             string suffix;
             Color tint = m.HasProperty("_Color") ? m.GetColor("_Color") : Color.white;
+            if (e.tintBaked && e.bakedMain != null) tint = new Color(1, 1, 1, tint.a);
             var tex = plan.Tex(e.mainTex);
             int size = tex != null ? tex.size : 512;
 
@@ -551,11 +562,11 @@ namespace QuestKit
                     q = new Material(Shader.Find(add ? "VRChat/Mobile/Particles/Additive" : "VRChat/Mobile/Particles/Multiply"));
                     suffix = add ? "_Additive" : "_Multiply";
                     int maskMode;
-                    if (e.mainTex != null || QuestPlan.AlphaMask(m, out maskMode) != null)
+                    if (e.MainOrBaked != null || QuestPlan.AlphaMask(m, out maskMode) != null)
                     {
                         int w, h;
                         Color[] px;
-                        if (e.mainTex != null) px = TextureUtil.ReadSource(e.MainOrBaked, out w, out h);
+                        if (e.MainOrBaked != null) px = TextureUtil.ReadSource(e.MainOrBaked, out w, out h);
                         else
                         {
                             // No main texture: the colour alone, shaped by the alpha mask.
@@ -687,16 +698,28 @@ namespace QuestKit
             return "ShadowRampToon2Band";
         }
 
+        // VRChat's mobile shaders all read only the first UV set. The particle ones also read vertex colour.
         static bool UsesUV0Only(Shader s)
         {
-            return s != null && s.name.StartsWith("VRChat/Mobile/") && !s.name.Contains("Particles");
+            return s != null && s.name.StartsWith("VRChat/Mobile/");
         }
 
-        static void StripExtraVertexData(Mesh mesh)
+        static bool ReadsVertexColor(Material[] mats)
+        {
+            return mats.Any(m => m != null && m.shader.name.Contains("Particles"));
+        }
+
+        static bool HasExtraVertexData(Mesh mesh, Material[] mats)
+        {
+            for (int c = 1; c < 8; c++) if (mesh.HasVertexAttribute((UnityEngine.Rendering.VertexAttribute)((int)UnityEngine.Rendering.VertexAttribute.TexCoord0 + c))) return true;
+            return !ReadsVertexColor(mats) && mesh.HasVertexAttribute(UnityEngine.Rendering.VertexAttribute.Color);
+        }
+
+        static void StripExtraVertexData(Mesh mesh, Material[] mats)
         {
             var none = new List<Vector2>();
             for (int c = 1; c < 8; c++) if (mesh.HasVertexAttribute((UnityEngine.Rendering.VertexAttribute)((int)UnityEngine.Rendering.VertexAttribute.TexCoord0 + c))) mesh.SetUVs(c, none);
-            if (mesh.HasVertexAttribute(UnityEngine.Rendering.VertexAttribute.Color)) mesh.colors = new Color[0];
+            if (!ReadsVertexColor(mats) && mesh.HasVertexAttribute(UnityEngine.Rendering.VertexAttribute.Color)) mesh.colors = new Color[0];
         }
 
         public static int OpenEdges(Mesh mesh)

@@ -49,17 +49,39 @@ namespace QuestKit
 
         // Returns a new texture with lilToon's 2nd and 3rd main layers composited on top, or null
         // when there is nothing that can be baked (no layers, or layers that use their own UVs).
+        // tintBaked: Poiyomi tints the main texture before its decals, so with decals the material
+        // colour is baked in too and the Quest material must use white.
         public static Texture BakeLayers(Material m, Texture main, string folder, int size)
         {
-            if (main == null) return null;
+            bool tintBaked;
+            return BakeLayers(m, main, folder, size, out tintBaked);
+        }
+
+        public static Texture BakeLayers(Material m, Texture main, string folder, int size, out bool tintBaked)
+        {
+            tintBaked = false;
             var layers = new[] { "2nd", "3rd" };
             bool any = false;
-            foreach (var l in layers) any |= Bakeable(m, l);
+            if (main != null) foreach (var l in layers) any |= Bakeable(m, l);
             var decals = PoiDecals(m);
             if (!any && decals.Count == 0) return null;
 
             int w, h;
-            var px = TextureUtil.ReadSource(main, out w, out h);
+            Color[] px;
+            if (main != null) px = TextureUtil.ReadSource(main, out w, out h);
+            else
+            {
+                // No main texture: Poiyomi shows the colour alone, so decals go onto a flat white base.
+                w = h = Mathf.Clamp(size, 64, 512);
+                px = new Color[w * h];
+                for (int i = 0; i < px.Length; i++) px[i] = Color.white;
+            }
+            if (decals.Count > 0 && m.HasProperty("_Color"))
+            {
+                var tint = m.GetColor("_Color");
+                for (int i = 0; i < px.Length; i++) px[i] = new Color(px[i].r * tint.r, px[i].g * tint.g, px[i].b * tint.b, px[i].a);
+                tintBaked = true;
+            }
             foreach (var l in layers)
             {
                 if (!Bakeable(m, l)) continue;
