@@ -66,9 +66,18 @@ namespace QuestKit
             var decals = PoiDecals(m);
             if (!any && decals.Count == 0) return null;
 
-            int w, h;
+            int w, h, srcSide = 0;
             Color[] px;
-            if (main != null) px = TextureUtil.ReadSource(main, out w, out h);
+            if (main != null)
+            {
+                px = TextureUtil.ReadSource(main, out w, out h);
+                srcSide = Mathf.Max(w, h);
+                // Decals sharper than the base (tattoos on a 512 skin) would blur: bake at their size.
+                int want = 0;
+                foreach (var d in decals) { var dt = m.GetTexture("_DecalTexture" + d); if (dt != null) want = Mathf.Max(want, Mathf.Max(dt.width, dt.height)); }
+                want = Mathf.Min(want, 2048);
+                if (want > Mathf.Max(w, h)) px = Upscale(px, ref w, ref h, want);
+            }
             else
             {
                 // No main texture: Poiyomi shows the colour alone, so decals go onto a flat white base.
@@ -112,6 +121,8 @@ namespace QuestKit
             foreach (var d in decals) BakePoiDecal(m, d, px, w, h);
             var path = folder + "/" + QuestBuilder.Safe(m.name) + "_Layers.png";
             var baked = TextureUtil.WritePng(px, w, h, path);
+            // An upscaled bake keeps the same share of its source on Quest, up to 1024.
+            if (srcSide > 0 && Mathf.Max(w, h) > srcSide) size = Mathf.Max(size, Mathf.Min(1024, size * Mathf.Max(w, h) / srcSide));
             TextureUtil.SetAndroidSize(baked, size);
             return baked;
         }
@@ -186,6 +197,24 @@ namespace QuestKit
                     a = Mathf.Clamp01(a);
                     px[y * w + x] = new Color(Mathf.Clamp01(Mathf.Lerp(b.r, r.r, a)), Mathf.Clamp01(Mathf.Lerp(b.g, r.g, a)), Mathf.Clamp01(Mathf.Lerp(b.b, r.b, a)), b.a);
                 }
+        }
+
+        static Color[] Upscale(Color[] px, ref int w, ref int h, int maxSide)
+        {
+            float k = maxSide / (float)Mathf.Max(w, h);
+            int nw = Mathf.RoundToInt(w * k), nh = Mathf.RoundToInt(h * k);
+            var o = new Color[nw * nh];
+            for (int y = 0; y < nh; y++)
+                for (int x = 0; x < nw; x++)
+                {
+                    float fx = (x + 0.5f) / k - 0.5f, fy = (y + 0.5f) / k - 0.5f;
+                    int x0 = Mathf.Clamp((int)Mathf.Floor(fx), 0, w - 1), y0 = Mathf.Clamp((int)Mathf.Floor(fy), 0, h - 1);
+                    int x1 = Mathf.Min(x0 + 1, w - 1), y1 = Mathf.Min(y0 + 1, h - 1);
+                    float tx = Mathf.Clamp01(fx - x0), ty = Mathf.Clamp01(fy - y0);
+                    o[y * nw + x] = Color.Lerp(Color.Lerp(px[y0 * w + x0], px[y0 * w + x1], tx), Color.Lerp(px[y1 * w + x0], px[y1 * w + x1], tx), ty);
+                }
+            w = nw; h = nh;
+            return o;
         }
 
         static float Overlay(float b, float c)
