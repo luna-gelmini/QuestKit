@@ -135,7 +135,8 @@ namespace QuestKit
             bool any = false;
             if (main != null) foreach (var l in layers) any |= Bakeable(m, l);
             var decals = PoiDecals(m);
-            if (!any && decals.Count == 0) return null;
+            var relief = FlatRelief(m);
+            if (!any && decals.Count == 0 && relief == null) return null;
 
             int w, h, srcSide = 0;
             Color[] px;
@@ -190,10 +191,13 @@ namespace QuestKit
                     }
             }
             foreach (var d in decals) BakePoiDecal(m, d, px, w, h);
+            if (relief != null) BakeRelief(relief, px, w, h, m.HasProperty("_BumpScale") ? m.GetFloat("_BumpScale") : 1f);
             var path = folder + "/" + QuestBuilder.Safe(m.name) + "_Layers.png";
             var baked = TextureUtil.WritePng(px, w, h, path);
             // An upscaled bake keeps the same share of its source on Quest, up to 1024.
             if (srcSide > 0 && Mathf.Max(w, h) > srcSide) size = Mathf.Max(size, Mathf.Min(1024, size * Mathf.Max(w, h) / srcSide));
+            // No main texture: the bake is only a colour plus decals and relief, never more than it was made at.
+            if (main == null) size = Mathf.Min(size, Mathf.Max(w, h), 256);
             TextureUtil.SetAndroidSize(baked, size);
             return baked;
         }
@@ -286,6 +290,36 @@ namespace QuestKit
                 }
             w = nw; h = nh;
             return o;
+        }
+
+        // Poiyomi Flat materials still show their normal map through matcaps and reflections (knit
+        // ribbing on white socks). The Quest copy drops normal maps there to save download, so the
+        // relief is baked into the colour instead.
+        static Texture FlatRelief(Material m)
+        {
+            if (!m.IsKeywordEnabled("_LIGHTINGMODE_FLAT") || !m.HasProperty("_BumpMap")) return null;
+            return m.GetTexture("_BumpMap");
+        }
+
+        static void BakeRelief(Texture normal, Color[] px, int w, int h, float scale)
+        {
+            int nw, nh;
+            var np = TextureUtil.ReadSource(normal, out nw, out nh);
+            var light = new Vector3(0.35f, 0.45f, 0.82f).normalized;
+            float flat = light.z;
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                {
+                    var c = np[Mathf.Min(nh - 1, y * nh / h) * nw + Mathf.Min(nw - 1, x * nw / w)];
+                    // DXT5nm-style maps keep X in alpha; plain ones in red.
+                    float nx = (c.r > 0.99f && c.b > 0.99f ? c.a : c.r) * 2 - 1, ny = c.g * 2 - 1;
+                    nx *= scale; ny *= scale;
+                    float nz = Mathf.Sqrt(Mathf.Max(0, 1 - nx * nx - ny * ny));
+                    float shade = Mathf.Clamp(Vector3.Dot(new Vector3(nx, ny, nz).normalized, light) / flat, 0.4f, 1.15f);
+                    float k = Mathf.Lerp(1f, shade, 0.7f);
+                    var b = px[y * w + x];
+                    px[y * w + x] = new Color(Mathf.Clamp01(b.r * k), Mathf.Clamp01(b.g * k), Mathf.Clamp01(b.b * k), b.a);
+                }
         }
 
         static float Overlay(float b, float c)

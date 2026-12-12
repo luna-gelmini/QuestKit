@@ -291,7 +291,7 @@ namespace QuestKit
                 TextureBackup.Save(folder, detail);
                 // Matcaps are soft lighting lookups: 256 is plenty.
                 var matcaps = new HashSet<Texture>(copy.GetComponentsInChildren<Renderer>(true).SelectMany(r => r.sharedMaterials)
-                    .Where(m => m != null && m.HasProperty("_Matcap")).Select(m => m.GetTexture("_Matcap")).Where(x => x != null));
+                    .Where(m => m != null && m.HasProperty("_Matcap")).SelectMany(m => new[] { m.GetTexture("_Matcap"), m.HasProperty("_MatcapMask") ? m.GetTexture("_MatcapMask") : null }).Where(x => x != null));
                 foreach (var x in detail) TextureUtil.SetAndroidSize(x, Mathf.Min(matcaps.Contains(x) ? 256 : 512, TextureUtil.SourceSize(x)));
             }
 
@@ -336,7 +336,7 @@ namespace QuestKit
                 foreach (var m in r.sharedMaterials)
                 {
                     if (m == null || !QuestPlan.IsQuestShader(m.shader)) continue;
-                    foreach (var prop in new[] { "_BumpMap", "_MatCap", "_Matcap" })
+                    foreach (var prop in new[] { "_BumpMap", "_MatCap", "_Matcap", "_MatcapMask" })
                     {
                         var x = m.HasProperty(prop) ? m.GetTexture(prop) : null;
                         if (x != null && AssetDatabase.Contains(x) && seen.Add(x)) yield return x;
