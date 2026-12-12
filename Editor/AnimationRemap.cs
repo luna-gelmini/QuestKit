@@ -28,6 +28,8 @@ namespace QuestKit
         readonly Dictionary<string, Dictionary<string, float>> baseValues;
         readonly Dictionary<string, Object> done = new Dictionary<string, Object>();
         public int changed;
+        Transform copyRoot;
+        readonly HashSet<Material> questSet;
 
         AnimationRemap(QuestPlan plan, Dictionary<string, string> mergedPaths, Dictionary<Material, Material> questMats, string folder)
         {
@@ -36,11 +38,33 @@ namespace QuestKit
             this.questMats = questMats;
             this.folder = folder;
             baseValues = BaseValues(plan);
+            questSet = new HashSet<Material>(questMats.Values);
+        }
+
+        // A material key the builder did not convert (a swap to a PC-only material) would pull the
+        // PC material and its textures into the Quest bundle. Use the slot's Quest material instead.
+        bool Foreign(Material m)
+        {
+            return m != null && !questMats.ContainsKey(m) && !questSet.Contains(m) && !AssetDatabase.GetAssetPath(m).StartsWith(folder.Substring(0, folder.LastIndexOf('/')));
+        }
+
+        Material SlotMaterial(string prefix, EditorCurveBinding b)
+        {
+            if (copyRoot == null) return null;
+            var t = copyRoot.Find(Absolute(prefix, b.path));
+            var r = t != null ? t.GetComponent<Renderer>() : null;
+            if (r == null) return null;
+            int i = 0;
+            var m = System.Text.RegularExpressions.Regex.Match(b.propertyName, @"\[(\d+)\]");
+            if (m.Success) i = int.Parse(m.Groups[1].Value);
+            var mats = r.sharedMaterials;
+            return i < mats.Length ? mats[i] : null;
         }
 
         public static int Apply(GameObject copy, QuestPlan plan, Dictionary<string, string> mergedPaths, Dictionary<Material, Material> questMats, string folder)
         {
             var r = new AnimationRemap(plan, mergedPaths, questMats, folder);
+            r.copyRoot = copy.transform;
             var desc = copy.GetComponent<VRCAvatarDescriptor>();
             if (desc != null)
             {
@@ -179,7 +203,7 @@ namespace QuestKit
             bool needed = bindings.Any(b => Merged(prefix, b.path, out unused)
                     || (b.propertyName.StartsWith("material.") && Properties.ContainsKey(b.propertyName.Substring(9))))
                 || objBindings.Any(b => Merged(prefix, b.path, out unused)
-                    || AnimationUtility.GetObjectReferenceCurve(clip, b).Any(k => k.value is Material && questMats.ContainsKey((Material)k.value)));
+                    || AnimationUtility.GetObjectReferenceCurve(clip, b).Any(k => k.value is Material && (questMats.ContainsKey((Material)k.value) || Foreign((Material)k.value))));
             if (!needed) return null;
 
             var q = Object.Instantiate(clip);
@@ -210,14 +234,26 @@ namespace QuestKit
             foreach (var b in objBindings)
             {
                 var keys = AnimationUtility.GetObjectReferenceCurve(clip, b);
+                bool drop = false;
                 for (int i = 0; i < keys.Length; i++)
                 {
                     var m = keys[i].value as Material;
                     if (m != null && questMats.ContainsKey(m)) keys[i].value = questMats[m];
+                    else if (Foreign(m))
+                    {
+                        string mp;
+                        var sb2 = b;
+                        if (Merged(prefix, b.path, out mp)) sb2.path = mp;
+                        var slot = SlotMaterial(prefix, sb2);
+                        if (slot == null) { drop = true; break; }
+                        Debug.LogWarning("[Quest Kit] " + clip.name + ": swap to PC-only material " + m.name + " on " + b.path + " kept the Quest material instead.");
+                        keys[i].value = slot;
+                    }
                 }
                 var nb = b;
                 string target;
                 if (Merged(prefix, b.path, out target)) nb.path = target;
+                if (drop) continue;
                 if (!written.Add(nb.path + "|" + nb.type + "|" + nb.propertyName)) continue;
                 AnimationUtility.SetObjectReferenceCurve(q, nb, keys);
             }

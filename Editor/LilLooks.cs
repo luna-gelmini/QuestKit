@@ -9,9 +9,24 @@ namespace QuestKit
     // the base texture.
     public static class LilLooks
     {
+        // A locked Poiyomi shader compiles unanimated properties into constants, so HasProperty is
+        // false for them. Their values are still saved on the material.
+        public static float SavedFloat(Material m, string name, float fallback)
+        {
+            if (m.HasProperty(name)) return m.GetFloat(name);
+            var floats = new SerializedObject(m).FindProperty("m_SavedProperties.m_Floats");
+            if (floats != null)
+                for (int i = 0; i < floats.arraySize; i++)
+                {
+                    var e = floats.GetArrayElementAtIndex(i);
+                    if (e.FindPropertyRelative("first").stringValue == name) return e.FindPropertyRelative("second").floatValue;
+                }
+            return fallback;
+        }
+
         public static bool On(Material m, string toggle)
         {
-            return m.HasProperty(toggle) && m.GetFloat(toggle) > 0.5f;
+            return SavedFloat(m, toggle, 0f) > 0.5f;
         }
 
         public static void Apply(Material lil, Material q)
@@ -211,7 +226,7 @@ namespace QuestKit
             foreach (var suf in new[] { "", "1", "2", "3" })
             {
                 if (!On(m, "_DecalEnabled" + suf) || !m.HasProperty("_DecalTexture" + suf)) continue;
-                if (m.HasProperty("_DecalBlendAlpha" + suf) && m.GetFloat("_DecalBlendAlpha" + suf) <= 0.001f) continue;
+                if (SavedFloat(m, "_DecalBlendAlpha" + suf, 1f) <= 0.001f) continue;
                 list.Add(suf);
             }
             return list;
@@ -222,8 +237,8 @@ namespace QuestKit
             string idx = suf == "" ? "0" : suf;
             var tex = m.GetTexture("_DecalTexture" + suf);
             var color = m.HasProperty("_DecalColor" + suf) ? m.GetColor("_DecalColor" + suf) : Color.white;
-            float alpha = m.HasProperty("_DecalBlendAlpha" + suf) ? m.GetFloat("_DecalBlendAlpha" + suf) : 1f;
-            int mode = m.HasProperty("_DecalBlendType" + suf) ? (int)m.GetFloat("_DecalBlendType" + suf) : 0;
+            float alpha = SavedFloat(m, "_DecalBlendAlpha" + suf, 1f);
+            int mode = (int)SavedFloat(m, "_DecalBlendType" + suf, 0f);
             var pos = m.HasProperty("_DecalPosition" + suf) ? (Vector2)m.GetVector("_DecalPosition" + suf) : new Vector2(0.5f, 0.5f);
             var scale = m.HasProperty("_DecalScale" + suf) ? (Vector2)m.GetVector("_DecalScale" + suf) : Vector2.one;
             float rot = m.HasProperty("_DecalRotation" + suf) ? m.GetFloat("_DecalRotation" + suf) * Mathf.Deg2Rad : 0f;

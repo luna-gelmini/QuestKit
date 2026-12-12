@@ -110,6 +110,15 @@ namespace QuestKit
             var questMats = new Dictionary<Material, Material>();
             foreach (var e in plan.materials)
                 if (e.mode != MatMode.Drop) questMats[e.src] = MakeMaterial(plan, e, folder);
+            // Same-named duplicates (Poiyomi's lock on upload leaves "Body 3.mat" and "Body 3_0.mat")
+            // share one plan entry; map every one of them to its Quest material.
+            foreach (var r in copy.GetComponentsInChildren<Renderer>(true))
+                foreach (var m in r.sharedMaterials)
+                {
+                    if (m == null || questMats.ContainsKey(m)) continue;
+                    var me = plan.Mat(m);
+                    if (me != null && questMats.ContainsKey(me.src)) questMats[m] = questMats[me.src];
+                }
 
             Progress("Rebuilding meshes", 0.45f);
             foreach (var r in copy.GetComponentsInChildren<Renderer>(true))
@@ -213,6 +222,10 @@ namespace QuestKit
             AssetDatabase.Refresh();
             AnimationRemap.Apply(copy, plan, mergedPaths, questMats, animFolder);
             plan.lastColorToggles = ColorRadials.Apply(copy, plan, animFolder);
+            // VRChat ignores the root Animator's controller, but the upload still bundles it. A PC
+            // controller there pulls every PC clip, material and texture into the Quest upload.
+            var rootAnimator = copy.GetComponent<Animator>();
+            if (rootAnimator != null && rootAnimator.runtimeAnimatorController != null) rootAnimator.runtimeAnimatorController = null;
 
             Progress("Building atlases", 0.72f);
             var groups = Atlas.Plan(plan);
