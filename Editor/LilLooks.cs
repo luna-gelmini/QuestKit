@@ -185,12 +185,14 @@ namespace QuestKit
                 var color = m.GetColor("_Color" + l);
                 int mode = m.HasProperty("_Main" + l + "TexBlendMode") ? (int)m.GetFloat("_Main" + l + "TexBlendMode") : 0;
                 var st = m.GetVector("_Main" + l + "Tex_ST");
+                var wrapU = tex != null ? tex.wrapModeU : TextureWrapMode.Repeat;
+                var wrapV = tex != null ? tex.wrapModeV : TextureWrapMode.Repeat;
                 int lw = 1, lh = 1;
                 Color[] lp = tex != null ? TextureUtil.Pixels(tex, Mathf.Max(w, h), out lw, out lh) : new[] { Color.white };
                 for (int y = 0; y < h; y++)
                     for (int x = 0; x < w; x++)
                     {
-                        float u = Frac((x + 0.5f) / w * st.x + st.z), v = Frac((y + 0.5f) / h * st.y + st.w);
+                        float u = Wrap((x + 0.5f) / w * st.x + st.z, wrapU), v = Wrap((y + 0.5f) / h * st.y + st.w, wrapV);
                         var c = lp[Mathf.Min(lh - 1, (int)(v * lh)) * lw + Mathf.Min(lw - 1, (int)(u * lw))] * color;
                         var b = px[y * w + x];
                         Color r;
@@ -287,6 +289,18 @@ namespace QuestKit
                     a = Mathf.Clamp01(a);
                     px[y * w + x] = new Color(Mathf.Clamp01(Mathf.Lerp(b.r, r.r, a)), Mathf.Clamp01(Mathf.Lerp(b.g, r.g, a)), Mathf.Clamp01(Mathf.Lerp(b.b, r.b, a)), b.a);
                 }
+        }
+
+        // A clamped layer (a scar or tattoo placed once with tiling and offset) must not repeat.
+        static float Wrap(float t, TextureWrapMode mode)
+        {
+            switch (mode)
+            {
+                case TextureWrapMode.Clamp: return Mathf.Clamp01(t);
+                case TextureWrapMode.Mirror: return Mathf.PingPong(t, 1f);
+                case TextureWrapMode.MirrorOnce: return Mathf.Clamp01(Mathf.Abs(t));
+                default: return Frac(t);
+            }
         }
 
         static Color[] Upscale(Color[] px, ref int w, ref int h, int maxSide)
