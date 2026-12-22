@@ -6,9 +6,6 @@ using UnityEngine;
 
 namespace QuestKit
 {
-    // Quest texture sizes are Android overrides on the original textures, which other avatars may
-    // share. Before the first change to a texture its original Android settings are saved here, so
-    // they can be put back.
     public static class TextureBackup
     {
         [Serializable]
@@ -41,7 +38,6 @@ namespace QuestKit
             return Exists(folder) ? Load(folder).entries.Count : 0;
         }
 
-        // Records textures not already in the backup, so repeated builds keep the true originals.
         public static void Save(string folder, IEnumerable<Texture> textures)
         {
             var data = Exists(folder) ? Load(folder) : new Data();
@@ -60,7 +56,6 @@ namespace QuestKit
             File.WriteAllText(PathFor(folder), JsonUtility.ToJson(data, true));
         }
 
-        // Puts every saved texture back to its original Android settings and deletes the backup.
         public static int Restore(string folder)
         {
             if (!Exists(folder)) return 0;

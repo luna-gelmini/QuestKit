@@ -3,18 +3,11 @@ using UnityEngine;
 
 namespace QuestKit
 {
-    // Quadric-error mesh simplification by half-edge collapse on positions. A point is removed by
-    // sliding it onto a neighbour, and each of its vertex copies (UV seam sides) is replaced by the
-    // copy it shares a triangle with on the other point, so surviving vertices keep their own UVs,
-    // bone weights and blend shape deltas. A collapse that would tear a UV island is refused.
-    // Open edges get extra quadrics that keep their outline, and vertices moved by blend shapes cost
-    // more to remove (or are locked, for visemes and blinking).
     public static class Decimator
     {
         public class Options
         {
             public float ratio = 0.5f;
-            // Largest allowed surface deviation, as a fraction of the mesh's bounding box diagonal.
             public float maxError = 0.004f;
             public HashSet<string> protectedShapes = new HashSet<string>();
         }
@@ -62,9 +55,6 @@ namespace QuestKit
             int target = Mathf.Max(4, Mathf.RoundToInt(triCount * opt.ratio));
             if (target >= triCount) { trisAfter = triCount; return null; }
 
-            // Points: vertices at the same position share one.
-            // Work in units of the bounding-box diagonal so tiny meshes (avatars stored at 1/100 scale) weld and
-            // measure the same as normal-sized ones.
             float S = 1f / Mathf.Max(1e-12f, src.bounds.size.magnitude);
             st.pointOf = new int[n];
             var byPos = new Dictionary<Vector3Int, int>();
@@ -132,7 +122,6 @@ namespace QuestKit
                     edgeTri[e] = t;
                 }
             }
-            // Open edges: a plane through the edge, perpendicular to its triangle, holds the outline.
             foreach (var kv in edgeTris)
             {
                 if (kv.Value != 1) continue;
@@ -158,12 +147,10 @@ namespace QuestKit
             var wedgeMap = new Dictionary<int, int>();
             while (live > target && heap.Count > 0)
             {
-                // Safety net: never let a bad mesh hang the editor.
                 if (++steps > maxSteps || ((steps & 1023) == 0 && System.DateTime.Now > deadline)) break;
                 var c = heap.Pop();
                 int p = c.p, q = c.q;
                 if (st.removed[p] || st.removed[q] || c.stamp != st.stamp[p]) continue;
-                // Re-queued only when its neighbourhood changes; retrying now would pick the same target forever.
                 if (!Valid(st, p, q, wedgeMap)) { st.stamp[p]++; continue; }
 
                 foreach (var t in st.pointTris[p])
@@ -241,7 +228,6 @@ namespace QuestKit
                 {
                     int q = st.pointOf[st.tris[t * 3 + k]];
                     if (q == p || st.removed[q] || !seen.Add(q)) continue;
-                    // Mean squared distance to the original planes; over the ceiling the collapse is never made.
                     double meanSq = Error(st.Q, p, q, st.point[q]) / System.Math.Max(1e-20, st.wsum[p] + st.wsum[q]);
                     if (meanSq > st.maxErrorSq) continue;
                     double cost = meanSq + 1e-14;
@@ -264,7 +250,6 @@ namespace QuestKit
                  + q7 * z * z + 2 * q8 * z + q9;
         }
 
-        // 0 when both vertices follow the same bones the same way, up to 2 when they share none.
         static float WeightDiff(MeshData d, int u, int v)
         {
             if (d.bw.Count <= Mathf.Max(u, v)) return 0;
@@ -285,9 +270,6 @@ namespace QuestKit
             d[i] = c + w;
         }
 
-        // Each vertex copy at p must pair with a copy at q through a triangle that is about to
-        // disappear (same UV island); otherwise the collapse would tear the texture. The pairs go
-        // into wedgeMap. Also rejects collapses that flip or squash a neighbouring triangle.
         static bool Valid(State st, int p, int q, Dictionary<int, int> wedgeMap)
         {
             wedgeMap.Clear();

@@ -5,9 +5,6 @@ using UnityEngine;
 
 namespace QuestKit
 {
-    // Quick, approximate look at the Quest copy while choices change. Nothing is built or written to disk:
-    // the PC avatar is snapshotted once and drawn with stand-in Quest materials and downscaled textures.
-    // Every choice that differs from when the preview opened gets a callout (dot, line, bubble).
     public class LivePreview
     {
         class Part
@@ -19,13 +16,17 @@ namespace QuestKit
             public Material[] src;
             public Vector3[] subCenter;
             public bool hidden, sps;
-            // Hand edits made on the Quest copy (edit mode), mirrored in the preview half only.
             public Mesh origMesh;
             public bool hasQMatrix, previewOnly, editHidden;
             public Matrix4x4 qMatrix;
             public Material[] editMats;
             public Mesh reduced;
             public float reducedRatio = 1f, wantRatio = 1f;
+            public Mesh posedPc, posedQ, posedQOf;
+            public int[] posedMap;
+            public Matrix4x4 posedMatrix, posedQMatrix;
+            public List<int> lifted;
+            public float liftBy;
             public Mesh Draw { get { return reduced != null ? reduced : mesh; } }
         }
 
@@ -66,7 +67,7 @@ namespace QuestKit
         static readonly Color Removed = new Color(1f, 0.4f, 0.4f);
         static readonly Color Global = new Color(0.55f, 0.8f, 1f);
 
-        public bool Animating { get { return Moving || marks.Any(m => EditorApplication.timeSinceStartup - m.at < Pulse + 0.2); } }
+        public bool Animating { get { return Moving || Playing || marks.Any(m => EditorApplication.timeSinceStartup - m.at < Pulse + 0.2); } }
 
         public void Dispose()
         {
@@ -87,23 +88,211 @@ namespace QuestKit
             foreach (var t in lowRes.Values) if (t != null) { t.Release(); Object.DestroyImmediate(t); }
             lowRes.Clear();
             if (ghostMat != null) Object.DestroyImmediate(ghostMat);
+            if (floorMesh != null) Object.DestroyImmediate(floorMesh);
+            ShowBuilt(null);
         }
 
         void ClearParts()
         {
-            if (parts != null) foreach (var p in parts) { if (p.origMesh != null) Object.DestroyImmediate(p.origMesh); if (p.ownsMesh && p.mesh != null) Object.DestroyImmediate(p.mesh); if (p.reduced != null) Object.DestroyImmediate(p.reduced); }
+            if (parts != null) foreach (var p in parts) { if (p.origMesh != null) Object.DestroyImmediate(p.origMesh); if (p.ownsMesh && p.mesh != null) Object.DestroyImmediate(p.mesh); if (p.reduced != null) Object.DestroyImmediate(p.reduced); DropPosed(p); }
             parts = null;
+            DropRigs();
         }
 
         public void ClearMarks() { baseline = null; marks.Clear(); }
 
-        static Mesh MeshFor(Part p, bool original) { return original ? (p.origMesh ?? p.mesh) : p.Draw; }
-        static Matrix4x4 MatrixFor(Part p, bool original) { return !original && p.hasQMatrix ? p.qMatrix : p.matrix; }
+        Mesh MeshFor(Part p, bool original)
+        {
+            var rest = original ? (p.origMesh ?? p.mesh) : p.Draw;
+            return pose == null ? rest : (original ? p.posedPc : p.posedQ) ?? rest;
+        }
+
+        Matrix4x4 MatrixFor(Part p, bool original)
+        {
+            if (pose != null) return original ? p.posedMatrix : p.posedQMatrix;
+            return !original && p.hasQMatrix ? p.qMatrix : p.matrix;
+        }
+
+        Pose pose;
+        float poseTime;
+        public bool playing, floor;
+        double playedAt, poseDue;
+        PoseRig pcRig, editRig, builtRig;
+        Vector3 poseHead;
+        GameObject builtOf;
+        List<Part> builtParts;
+        Mesh floorMesh;
+
+        public Pose Pose { get { return pose; } }
+        public bool Playing { get { return pose != null && playing && pose.Length > 0; } }
+        public float PoseTime { get { return poseTime; } set { if (poseTime != value) { poseTime = value; poseDue = 0; needsRepaint = true; } } }
+
+        public void SetPose(Pose p)
+        {
+            pose = p;
+            poseTime = 0;
+            poseDue = 0;
+            playedAt = EditorApplication.timeSinceStartup;
+            playing = p != null && p.Length > 0.1f && playing;
+            if (p == null) DropRigs();
+            needsRepaint = true;
+            posedAny = false;
+            reframe = true;
+        }
+        bool posedAny, reframe;
+
+        public void ShowBuilt(GameObject built)
+        {
+            if (built == builtOf && (built == null) == (builtParts == null)) return;
+            if (builtParts != null) foreach (var p in builtParts) { DropPosed(p); if (p.ownsMesh && p.mesh != null) Object.DestroyImmediate(p.mesh); }
+            if (builtRig != null) builtRig.Dispose();
+            builtRig = null;
+            builtParts = null;
+            builtOf = built;
+            poseDue = 0;
+            needsRepaint = true;
+            if (built == null || of == null) return;
+            var shift = Matrix4x4.Translate(of.transform.position - built.transform.position);
+            builtParts = new List<Part>();
+            foreach (var r in built.GetComponentsInChildren<Renderer>(false))
+            {
+                if (!r.enabled) continue;
+                Matrix4x4 m;
+                var mesh = Bake(r, out m);
+                if (mesh == null) continue;
+                mesh.hideFlags = HideFlags.HideAndDontSave;
+                builtParts.Add(new Part { r = r, src = r.sharedMaterials, mesh = mesh, ownsMesh = true, matrix = shift * m, subCenter = new Vector3[Mathf.Min(mesh.subMeshCount, r.sharedMaterials.Length)] });
+            }
+        }
+
+        static void DropPosed(Part p)
+        {
+            if (p.posedQ != null && p.posedQ != p.posedPc) Object.DestroyImmediate(p.posedQ);
+            if (p.posedPc != null) Object.DestroyImmediate(p.posedPc);
+            p.posedPc = p.posedQ = p.posedQOf = null;
+            p.posedMap = null;
+        }
+
+        void DropRigs()
+        {
+            foreach (var r in new[] { pcRig, editRig, builtRig }) if (r != null) r.Dispose();
+            pcRig = editRig = builtRig = null;
+            poseDue = 0;
+        }
+
+        void SyncPose(QuestPlan plan)
+        {
+            if (pose == null) return;
+            double now = EditorApplication.timeSinceStartup;
+            if (Playing) { poseTime = Mathf.Repeat(poseTime + (float)(now - playedAt), pose.Length); needsRepaint = true; }
+            playedAt = now;
+            bool stale = parts.Any(p => !p.previewOnly && p.posedPc != null && p.posedQOf != p.Draw);
+            if (posedAny && !stale && (poseDue > 0 ? now < poseDue || !Playing : false)) return;
+
+            if (pcRig == null) pcRig = new PoseRig(of);
+            if (!pcRig.Ok) { pose = null; DropRigs(); return; }
+            pcRig.Set(pose, poseTime);
+            bool edited = parts.Any(p => p.hasQMatrix || p.previewOnly);
+            if (edited)
+            {
+                if (editRig == null) editRig = new PoseRig(of, c => Edits.Apply(c, PendingEdits(plan).Where(e => e.kind != "material").ToList(), new List<string>()));
+                editRig.Set(pose, poseTime);
+            }
+            foreach (var p in parts)
+            {
+                Bend(p, p.origMesh ?? p.mesh, pcRig, ref p.posedPc, out p.posedMatrix, null);
+                var target = p.Draw;
+                bool own = p.hasQMatrix || p.previewOnly;
+                if (!own && target == p.mesh && p.origMesh == null)
+                {
+                    if (p.posedQ != null && p.posedQ != p.posedPc) Object.DestroyImmediate(p.posedQ);
+                    p.posedQ = p.posedPc;
+                    p.posedQMatrix = p.posedMatrix;
+                }
+                else
+                {
+                    if (p.posedQ == p.posedPc || p.posedQOf != target)
+                    {
+                        if (p.posedQ != null && p.posedQ != p.posedPc) Object.DestroyImmediate(p.posedQ);
+                        p.posedQ = null;
+                        p.posedMap = target == p.mesh ? null : MapVertices(p.mesh, target);
+                    }
+                    Bend(p, target, own ? editRig : pcRig, ref p.posedQ, out p.posedQMatrix, p.posedMap);
+                }
+                p.posedQOf = target;
+            }
+            if (builtParts != null && builtOf != null)
+            {
+                if (builtRig == null) builtRig = new PoseRig(builtOf);
+                builtRig.Set(pose, poseTime);
+                var shift = Matrix4x4.Translate(of.transform.position - builtOf.transform.position);
+                foreach (var p in builtParts) { Bend(p, p.mesh, builtRig, ref p.posedPc, out p.posedMatrix, null); p.posedMatrix = shift * p.posedMatrix; }
+            }
+            var h = pcRig.Bone(HumanBodyBones.Head);
+            poseHead = h != null ? h.position : rootPos;
+            posedAny = true;
+            double cost = EditorApplication.timeSinceStartup - now;
+            poseDue = now + System.Math.Max(0.05, cost * 2.5);
+            if (reframe) { reframe = false; ResetView(); }
+        }
+
+        static void Bend(Part p, Mesh rest, PoseRig rig, ref Mesh posed, out Matrix4x4 matrix, int[] map)
+        {
+            matrix = p.matrix;
+            Renderer c;
+            if (rest == null || p.r == null || !rig.map.TryGetValue(p.r, out c) || c == null) return;
+            var smr = c as SkinnedMeshRenderer;
+            if (smr == null) { matrix = c.localToWorldMatrix; return; }
+            var baked = Bake(c, out matrix);
+            if (baked == null) return;
+            var v = baked.vertices;
+            var n = baked.normals;
+            Object.DestroyImmediate(baked);
+            if (p.lifted != null && n.Length == v.Length) foreach (var i in p.lifted) if (i < v.Length) v[i] += n[i] * p.liftBy;
+            if (map != null)
+            {
+                var mv = new Vector3[map.Length];
+                var mn = new Vector3[map.Length];
+                for (int i = 0; i < map.Length; i++) if (map[i] < v.Length) { mv[i] = v[map[i]]; if (n.Length == v.Length) mn[i] = n[map[i]]; }
+                v = mv;
+                n = mn;
+            }
+            if (v.Length != rest.vertexCount) return;
+            if (posed == null) { posed = Object.Instantiate(rest); posed.hideFlags = HideFlags.HideAndDontSave; posed.MarkDynamic(); }
+            posed.vertices = v;
+            if (n.Length == v.Length) posed.normals = n;
+            posed.RecalculateBounds();
+        }
+
+        static int[] MapVertices(Mesh from, Mesh to)
+        {
+            var exact = new Dictionary<Vector3, int>();
+            var near = new Dictionary<Vector3, int>();
+            Vector3[] fv = from.vertices, fn = from.normals, tv = to.vertices, tn = to.normals;
+            bool normals = fn.Length == fv.Length && tn.Length == tv.Length;
+            for (int i = 0; i < fv.Length; i++) { near[fv[i]] = i; if (normals) exact[fv[i] + fn[i] * 0.01f] = i; }
+            var map = new int[tv.Length];
+            for (int i = 0; i < tv.Length; i++)
+            {
+                int k;
+                if ((normals && exact.TryGetValue(tv[i] + tn[i] * 0.01f, out k)) || near.TryGetValue(tv[i], out k)) map[i] = k;
+            }
+            return map;
+        }
+
+        Mesh FloorMesh()
+        {
+            if (floorMesh != null) return floorMesh;
+            floorMesh = new Mesh { hideFlags = HideFlags.HideAndDontSave };
+            floorMesh.vertices = new[] { new Vector3(-1, 0, -1), new Vector3(-1, 0, 1), new Vector3(1, 0, 1), new Vector3(1, 0, -1) };
+            floorMesh.triangles = new[] { 0, 1, 2, 0, 2, 3 };
+            floorMesh.RecalculateNormals();
+            return floorMesh;
+        }
 
         readonly Dictionary<Material, float> atlasScale = new Dictionary<Material, float>();
         double atlasAt = -10;
 
-        // Atlased materials share one texture, which shrinks them by the group's scale in the build.
         void SyncAtlas(QuestPlan plan)
         {
             if (EditorApplication.timeSinceStartup - atlasAt < 1) return;
@@ -117,7 +306,6 @@ namespace QuestKit
         string editsSig;
         double editsCheckedAt;
 
-        // Stored hand edits plus any not yet recorded on the existing Quest copy: exactly what the next build applies.
         static List<Edits.Edit> PendingEdits(QuestPlan plan)
         {
             var list = new List<Edits.Edit>();
@@ -153,7 +341,6 @@ namespace QuestKit
             return mf != null && mf.sharedMesh != null ? Object.Instantiate(mf.sharedMesh) : null;
         }
 
-        // Runs the build's own edit replay on a throwaway copy of the PC avatar and records what differs.
         void ApplyEdits(GameObject avatar, QuestPlan plan)
         {
             var edits = PendingEdits(plan);
@@ -162,7 +349,6 @@ namespace QuestKit
             clone.hideFlags = HideFlags.HideAndDontSave;
             try
             {
-                // Material slot numbers in edits count the Quest copy's slots, after dropped materials are gone.
                 var matEdits = edits.Where(e => e.kind == "material").ToList();
                 Edits.Apply(clone, edits.Where(e => e.kind != "material").ToList(), new List<string>());
                 foreach (var e in matEdits)
@@ -205,7 +391,6 @@ namespace QuestKit
                         p.hasQMatrix = true;
                     }
                 }
-                // Renderers an edit turned on that are off on PC.
                 foreach (var cr in clone.GetComponentsInChildren<Renderer>(false))
                 {
                     if (!cr.enabled) continue;
@@ -282,7 +467,6 @@ namespace QuestKit
             try { ApplyEdits(avatar, plan); }
             catch (System.Exception ex) { Debug.LogWarning("Quest Kit preview: hand edits not shown: " + ex.Message); }
 
-            // Same lift the build gives layered surfaces, so they don't z-fight here either.
             try
             {
                 foreach (var g in Layers.Tops(parts.Select(x => x.r)).GroupBy(u => u.r))
@@ -301,6 +485,8 @@ namespace QuestKit
                                 if (done.Add(i)) v[i] += n[i] * lift;
                     p.mesh.vertices = v;
                     p.mesh.RecalculateBounds();
+                    p.lifted = done.ToList();
+                    p.liftBy = lift;
                 }
             }
             catch (System.Exception ex) { Debug.LogWarning("Quest Kit preview: layer lift skipped: " + ex.Message); }
@@ -316,8 +502,6 @@ namespace QuestKit
             focus = focusTarget;
             dist = distTarget;
         }
-
-        // ------------------------------------------------------------ what changed
 
         struct Item
         {
@@ -401,7 +585,6 @@ namespace QuestKit
             return d;
         }
 
-        // Cheap enough to run every repaint, so every kind of choice updates live.
         public void Sync(QuestPlan plan)
         {
             if (parts == null || of != plan.avatar) { Snapshot(plan.avatar, plan); editsSig = EditsSignature(plan); editsCheckedAt = EditorApplication.timeSinceStartup; }
@@ -417,7 +600,6 @@ namespace QuestKit
             var spsSet = new HashSet<Renderer>(plan.renderers.Where(i => i.sps && i.r != null).Select(i => i.r));
             foreach (var p in parts) { p.hidden = removed.Contains(p.r); p.sps = spsSet.Contains(p.r); }
 
-            // Triangle reduction: same decimator as the build, run on the snapshot a mesh per repaint once the slider settles.
             tolerance = plan.reduceTolerance;
             var ratios = new Dictionary<Renderer, float>();
             foreach (var info in plan.renderers) if (info.r != null) ratios[info.r] = plan.reduce ? info.ratio : 1f;
@@ -437,7 +619,6 @@ namespace QuestKit
                     if (next.wantRatio < 0.999f && next.mesh != null)
                     {
                         int b, a;
-                        // Same hole check as the build: ease off when the reduction tears the mesh open.
                         try
                         {
                             int openBefore = QuestBuilder.OpenEdges(next.mesh);
@@ -458,6 +639,7 @@ namespace QuestKit
                 }
             }
             if (Reducing) needsRepaint = true;
+            SyncPose(plan);
 
             var now = Collect(plan);
             lastItems = now;
@@ -512,9 +694,6 @@ namespace QuestKit
             }
         }
 
-        // ------------------------------------------------------------ materials
-
-        // The build's own material code, kept in memory, so the preview looks exactly like the build.
         Material QuestMat(QuestPlan plan, MatEntry e)
         {
             if (e.mode == MatMode.Keep) return e.src;
@@ -528,7 +707,6 @@ namespace QuestKit
             return q;
         }
 
-        // The texture at its planned Quest size, so lowering a size shows up right away.
         Texture LowRes(Texture src, int size)
         {
             if (src == null) return null;
@@ -543,7 +721,9 @@ namespace QuestKit
                 hideFlags = HideFlags.HideAndDontSave, useMipMap = true, autoGenerateMips = true, filterMode = FilterMode.Bilinear
             };
             rt.Create();
+            var prev = RenderTexture.active;
             Graphics.Blit(src, rt);
+            RenderTexture.active = prev;
             lowRes[key] = rt;
             return rt;
         }
@@ -560,17 +740,15 @@ namespace QuestKit
             return ghostMat;
         }
 
-        // ------------------------------------------------------------ drawing
-
         public void ResetView()
         {
             yaw = 180; pitch = 5; zoom = 1;
-            if (face && head != null) { focusTarget = head.position + Vector3.up * 0.06f; distTarget = 0.65f; }
+            if (face && head != null) { focusTarget = (pose != null ? poseHead : head.position) + Vector3.up * 0.06f; distTarget = 0.65f; }
+            else if (pose != null && posedAny && poseHead != Vector3.zero) { focusTarget = rootPos + Vector3.up * Mathf.Max(height * 0.25f, (poseHead.y - rootPos.y) * 0.55f); distTarget = height * 2.4f; }
             else { focusTarget = rootPos + Vector3.up * height * 0.52f; distTarget = height * 2.2f; }
             needsRepaint = true;
         }
 
-        // Glide the camera to a spot, e.g. the bone of the row you opened.
         public void FocusOn(Vector3 p, float d)
         {
             focusTarget = p;
@@ -595,18 +773,18 @@ namespace QuestKit
         {
             if (parts == null) return 0;
             int n = 0;
-            foreach (var p in parts)
+            bool asIs = original || builtParts != null;
+            foreach (var p in !original && builtParts != null ? builtParts : parts)
             {
-                if (!original && p.hidden) continue;
-                if (original ? p.previewOnly : p.editHidden) continue;
-                var m = MeshFor(p, original);
+                if (!asIs && p.hidden) continue;
+                if (asIs ? p.previewOnly : p.editHidden) continue;
+                var m = MeshFor(p, asIs);
                 if (m == null) continue;
                 for (int i = 0; i < m.subMeshCount; i++) n += (int)(m.GetIndexCount(i) / 3);
             }
             return n;
         }
 
-        // Left half: the PC avatar as it is. Right half: the Quest copy as planned. Same camera on both.
         public void Draw(Rect rect, QuestPlan plan)
         {
             var ev = Event.current;
@@ -657,13 +835,12 @@ namespace QuestKit
             double now = EditorApplication.timeSinceStartup;
             Render(left, plan, true, now);
             Render(right, plan, false, now);
-            EditorGUI.DrawRect(new Rect(rect.x + half - 1, rect.y, 2, rect.height), new Color(0.05f, 0.05f, 0.05f));
+            EditorGUI.DrawRect(new Rect(rect.x + half - 1, rect.y, 2, rect.height), Theme.Line);
             Badge(left, "ORIGINAL  ·  " + Triangles(true) + " tris");
-            Badge(right, "PREVIEW  ·  " + Triangles(false) + " tris" + (Reducing ? "  ·  reducing…" : ""));
-            DrawCallouts(right, now);
+            Badge(right, (builtParts != null ? "BUILT  ·  " : "PREVIEW  ·  ") + Triangles(false) + " tris" + (Reducing ? "  ·  reducing…" : ""));
+            if (pose == null && builtParts == null) DrawCallouts(right, now);
         }
 
-        // Renders one half without a window, for checking the preview against a real build.
         public Texture2D Capture(QuestPlan plan, bool original, int w, int h, bool faceView = false)
         {
             if (pru == null)
@@ -707,41 +884,41 @@ namespace QuestKit
 
         Texture Render(Rect rect, QuestPlan plan, bool original, double now, bool capture = false)
         {
+            bool asIs = original || builtParts != null;
+            var list = !original && builtParts != null ? builtParts : parts;
             var byMat = new Dictionary<Material, MatEntry>();
             foreach (var e in plan.materials) if (e.src != null && !byMat.ContainsKey(e.src)) byMat[e.src] = e;
             var pulsing = new HashSet<string>(marks.Where(m => now - m.at < Pulse).Select(m => m.key));
             pru.camera.clearFlags = CameraClearFlags.SolidColor;
-            pru.camera.backgroundColor = original ? new Color(0.17f, 0.17f, 0.18f) : new Color(0.19f, 0.19f, 0.21f);
+            pru.camera.backgroundColor = original ? new Color(0.155f, 0.16f, 0.165f) : new Color(0.18f, 0.185f, 0.19f);
 
             if (capture) pru.BeginStaticPreview(rect); else pru.BeginPreview(rect, GUIStyle.none);
             var overlays = new List<KeyValuePair<Part, int>>();
             var overlayColor = new List<Color>();
-            foreach (var p in parts)
+            foreach (var p in list)
             {
-                if (original ? p.previewOnly : p.editHidden) continue;
-                var mesh = MeshFor(p, original);
-                var mx = MatrixFor(p, original);
+                if (asIs ? p.previewOnly : p.editHidden) continue;
+                var mesh = MeshFor(p, asIs);
+                var mx = MatrixFor(p, asIs);
                 if (mesh == null) continue;
                 int subs = Mathf.Min(mesh.subMeshCount, p.subCenter.Length);
                 for (int i = 0; i < subs; i++)
                 {
-                    if (original) { if (p.src[i] != null) pru.DrawMesh(mesh, mx, p.src[i], i); continue; }
+                    if (asIs) { if (p.src[i] != null) pru.DrawMesh(mesh, mx, p.src[i], i); continue; }
                     if (p.editMats != null && i < p.editMats.Length && p.editMats[i] != null) { if (!p.hidden) pru.DrawMesh(mesh, mx, p.editMats[i], i); continue; }
                     MatEntry e = null;
                     if (p.src[i] != null) byMat.TryGetValue(p.src[i], out e);
-                    // SPS meshes are shaped and shown by SPS at runtime; draw them the way the PC view does
-                    // instead of as plain undeformed meshes.
                     if (p.sps) { if (!p.hidden && p.src[i] != null) pru.DrawMesh(mesh, mx, p.src[i], i); continue; }
                     var mat = p.hidden ? null : e != null ? QuestMat(plan, e) : p.src[i];
                     if (mat != null)
                     {
                         MaterialPropertyBlock block = null;
-                        if (e != null && e.mainTex != null && mat.HasProperty("_MainTex"))
+                        if (e != null && e.mainTex != null && mat.HasProperty("_MainTex") && mat.GetTexture("_MainTex") != null)
                         {
                             var te = plan.Tex(e.mainTex);
                             float sc;
                             if (!atlasScale.TryGetValue(e.src, out sc)) sc = 1f;
-                            var low = te != null ? LowRes(mat.GetTexture("_MainTex") ?? e.mainTex, Mathf.RoundToInt(te.size * sc)) : null;
+                            var low = te != null ? LowRes(mat.GetTexture("_MainTex"), Mathf.RoundToInt(te.size * sc)) : null;
                             if (low != null) { block = new MaterialPropertyBlock(); block.SetTexture("_MainTex", low); }
                         }
                         if (block != null) pru.DrawMesh(mesh, mx, mat, i, block);
@@ -764,21 +941,26 @@ namespace QuestKit
                 var block = new MaterialPropertyBlock();
                 block.SetColor("_Color", overlayColor[k]);
                 var p = overlays[k].Key;
-                pru.DrawMesh(MeshFor(p, original), MatrixFor(p, original), GhostMat(), overlays[k].Value, block);
+                pru.DrawMesh(MeshFor(p, asIs), MatrixFor(p, asIs), GhostMat(), overlays[k].Value, block);
+            }
+            if (floor)
+            {
+                var block = new MaterialPropertyBlock();
+                block.SetColor("_Color", new Color(0.75f, 0.75f, 0.72f, 0.22f));
+                pru.DrawMesh(FloorMesh(), Matrix4x4.TRS(rootPos, Quaternion.identity, Vector3.one * height * 1.6f), GhostMat(), 0, block);
             }
             pru.Render(true);
             if (wire)
             {
-                // Second pass on top of the shaded image: the triangle edges.
-                foreach (var p in parts)
+                foreach (var p in list)
                 {
-                    if (!original && (p.hidden || p.editHidden)) continue;
-                    if (original && p.previewOnly) continue;
-                    var mesh = MeshFor(p, original);
+                    if (!asIs && (p.hidden || p.editHidden)) continue;
+                    if (asIs && p.previewOnly) continue;
+                    var mesh = MeshFor(p, asIs);
                     if (mesh == null) continue;
                     var block = new MaterialPropertyBlock();
                     block.SetColor("_Color", new Color(0, 0, 0, 0.45f));
-                    for (int i = 0; i < mesh.subMeshCount; i++) pru.DrawMesh(mesh, MatrixFor(p, original), GhostMat(), i, block);
+                    for (int i = 0; i < mesh.subMeshCount; i++) pru.DrawMesh(mesh, MatrixFor(p, asIs), GhostMat(), i, block);
                 }
                 pru.camera.clearFlags = CameraClearFlags.Nothing;
                 bool was = GL.wireframe;
@@ -792,7 +974,6 @@ namespace QuestKit
             return tex;
         }
 
-        // Mind-map callouts: a dot on the part, a curved arrow out to the side, and the label at its tip.
         void DrawCallouts(Rect rect, double now)
         {
             if (marks.Count == 0) return;
@@ -801,7 +982,6 @@ namespace QuestKit
             var valueStyle = new GUIStyle(EditorStyles.miniLabel) { normal = { textColor = new Color(0.92f, 0.92f, 0.92f) } };
             var taken = new List<Rect>();
 
-            // Avatar-wide settings: labels along the top.
             float y0 = 4;
             foreach (var m in marks.Where(x => !x.hasPos).OrderBy(x => x.at))
             {
@@ -813,7 +993,6 @@ namespace QuestKit
                 y0 += sz.y + 1;
             }
 
-            // Model outline on screen, so labels sit just outside it.
             var c = pru.camera;
             float minX = rect.width, maxX = 0;
             for (int i = 0; i < 8; i++)
@@ -856,7 +1035,6 @@ namespace QuestKit
 
                 float age = (float)(now - m.at);
                 bool fresh = age < Pulse;
-                // Arrow ends just short of the label, under its first line.
                 var tip = new Vector2(right ? label.x - 4 : label.xMax + 4, label.y + ts.y * 0.9f);
                 var t1 = pt + new Vector2((tip.x - pt.x) * 0.55f, 0);
                 var t2 = tip + new Vector2((pt.x - tip.x) * 0.3f, (pt.y - tip.y) * 0.6f);

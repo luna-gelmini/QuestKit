@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using UnityEditor;
 using UnityEngine;
+using VRC.SDK3.Dynamics.PhysBone.Components;
 
 namespace QuestKit
 {
@@ -126,6 +127,51 @@ namespace QuestKit
 
         public static bool HasSnapshot(string folder) { return File.Exists(SnapshotPath(folder)); }
 
+        static Dictionary<Transform, bool> SelfMoving(GameObject root)
+        {
+            var result = new Dictionary<Transform, bool>();
+            foreach (var pb in root.GetComponentsInChildren<VRCPhysBone>(true))
+            {
+                var start = pb.rootTransform != null ? pb.rootTransform : pb.transform;
+                AddChain(start, true, new HashSet<Transform>(pb.ignoreTransforms.Where(x => x != null)), result);
+            }
+            foreach (var c in root.GetComponentsInChildren<VRC.Dynamics.VRCConstraintBase>(true))
+                result[c.TargetTransform != null ? c.TargetTransform : c.transform] = false;
+            foreach (var c in root.GetComponentsInChildren<UnityEngine.Animations.IConstraint>(true))
+                result[((Component)c).transform] = false;
+            return result;
+        }
+
+        static void AddChain(Transform t, bool start, HashSet<Transform> ignore, Dictionary<Transform, bool> into)
+        {
+            if (ignore.Contains(t)) return;
+            bool known;
+            into[t] = start && (!into.TryGetValue(t, out known) || known);
+            foreach (Transform c in t) AddChain(c, false, ignore, into);
+        }
+
+        static bool IsSwing(Dictionary<Transform, bool> moving, Transform t, string from, string to)
+        {
+            bool positionCounts;
+            float[][] a, b;
+            if (t == null || !moving.TryGetValue(t, out positionCounts)) return false;
+            if (!TryTransform(from, out a) || !TryTransform(to, out b)) return false;
+            if (a[2].Where((v, i) => Mathf.Abs(v - b[2][i]) > 1e-3f * Mathf.Max(1f, Mathf.Abs(v))).Any()) return false;
+            return !positionCounts || !a[0].Where((v, i) => Mathf.Abs(v - b[0][i]) > 1e-5f).Any();
+        }
+
+        public static int DropSwings(GameObject copy, List<Edit> edits)
+        {
+            if (!edits.Any(e => e.kind == "transform")) return 0;
+            var moving = SelfMoving(copy);
+            return edits.RemoveAll(e =>
+            {
+                if (e.kind != "transform") return false;
+                var t = copy.transform.Find(e.path);
+                return t != null && IsSwing(moving, t, F(t.localPosition) + ";" + F(t.localRotation) + ";" + F(t.localScale), e.value);
+            });
+        }
+
         public static List<Edit> Diff(GameObject copy, string folder)
         {
             var result = new List<Edit>();
@@ -135,6 +181,7 @@ namespace QuestKit
             var deleted = new HashSet<string>(before.Where(e => e.kind == "exists" && !now.ContainsKey("exists|" + e.path + "|")).Select(e => e.path));
             foreach (var p in deleted)
                 if (!deleted.Contains(ParentPath(p))) result.Add(new Edit { kind = "deleted", path = p });
+            var moving = SelfMoving(copy);
             foreach (var e in before)
             {
                 if (e.kind == "exists" || deleted.Contains(e.path)) continue;
@@ -146,7 +193,7 @@ namespace QuestKit
                     continue;
                 }
                 if (!present || v == e.value) continue;
-                if (e.kind == "transform" && SameTransform(v, e.value)) continue;
+                if (e.kind == "transform" && (SameTransform(v, e.value) || IsSwing(moving, copy.transform.Find(e.path), e.value, v))) continue;
                 result.Add(new Edit { kind = e.kind, path = e.path, name = e.name, value = v });
             }
             return result;

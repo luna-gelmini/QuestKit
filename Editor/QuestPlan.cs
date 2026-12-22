@@ -23,13 +23,16 @@ namespace QuestKit
         public float clearFraction, brightness;
         public int tris;
         public Texture mainTex, emissionTex;
+        public Texture bakedGlow;
+        public Texture GlowTex { get { return bakedGlow != null ? bakedGlow : emissionTex; } }
+        public Color GlowColor { get { return bakedGlow != null ? Color.white : QuestBuilder.EmissionColorFor(src); } }
         public bool uvInRange = true, hasExtraMaps;
         public Texture bakedMain;
         public bool tintBaked;
-        // Colour radial: texture brightened by 1/colorScale, material colour scaled by colorScale.
         public float colorScale;
         public Texture MainOrBaked { get { return bakedMain != null ? bakedMain : mainTex; } }
         public List<string> users = new List<string>();
+        public bool swapOnly;
     }
 
     public class TexEntry
@@ -39,6 +42,7 @@ namespace QuestKit
         public int sourceSize, size, recommended, userSize = -1;
         public float weight, headWeight, area;
         public bool used;
+        public bool flat;
         public bool IsFace { get { return area > 0 && headWeight / area > 0.5f; } }
         public List<string> users = new List<string>();
 
@@ -55,7 +59,6 @@ namespace QuestKit
         public float weight;
         public bool keep, recommended, userSet, trimColliders;
 
-        // Thinning: every other parallel chain is left out of the simulation and follows its neighbours.
         public bool thin, recommendedThin;
         public int thinTransforms;
         public List<Transform> thinIgnored = new List<Transform>();
@@ -129,19 +132,16 @@ namespace QuestKit
         public int lastLayers;
         public List<string> lastNotes = new List<string>();
         public int lastEdits;
+        public List<BuildCheck.Item> lastChecks = new List<BuildCheck.Item>();
         public bool keepEdits = true;
         public bool removeShapes = true, removeBones = true;
-        // Vertex compression of the generated meshes, applied when they are saved.
         public ModelImporterMeshCompression meshCompression = ModelImporterMeshCompression.Medium;
         public bool highForHidden;
-        // Renderer paths kept uncompressed by hand; meshes meeting another at an open seam are kept automatically.
         public HashSet<string> compressExclude = new HashSet<string>();
         public List<string> lastCompression = new List<string>();
-        // PC-only colour toggles: removed on Quest, hue radials become a colour radial.
         public bool convertColorToggles = true;
         public ColorRadials.Result colorRadials;
-        public string lastColorToggles;
-        // Options for tools that drive the planner with their own style.
+        public string lastColorToggles, lastShared;
         public float reduceTolerance = 0.004f;
         public bool bakeGlowIntoAtlas, setTextureSizes = true;
         public HashSet<Transform> unusedBones = new HashSet<Transform>();
@@ -177,7 +177,6 @@ namespace QuestKit
             return t != null && texLookup.TryGetValue(t, out e) ? e : null;
         }
 
-        // ASTC 6x6 is 128 bits per 36 pixels; mipmaps add a third.
         public static long TextureBytes(int maxSide, float aspect)
         {
             double pixels = (double)maxSide * Mathf.Max(1, Mathf.RoundToInt(maxSide * aspect));
@@ -200,8 +199,6 @@ namespace QuestKit
             if (AssetDatabase.TryGetGUIDAndLocalFileIdentifier(o, out guid, out local)) return guid + ":" + local;
             return o.name;
         }
-
-        // ---------------------------------------------------------------- analysis
 
         public static QuestPlan Analyze(GameObject avatar)
         {
@@ -307,6 +304,35 @@ namespace QuestKit
                 }
             }
             boneCount = bones.Count;
+            AddSwapMaterials(anim, head);
+        }
+
+        void AddSwapMaterials(AnimationScan anim, HashSet<Transform> head)
+        {
+            foreach (var swap in anim.swaps)
+            {
+                MatEntry e;
+                if (!matLookup.TryGetValue(swap.material, out e))
+                {
+                    e = new MatEntry { src = swap.material, key = "mat:" + AssetKey(swap.material), swapOnly = true };
+                    matLookup[swap.material] = e;
+                    materials.Add(e);
+                }
+                if (!e.swapOnly) continue;
+                var info = renderers.FirstOrDefault(i => i.path == swap.path);
+                if (info == null) continue;
+                if (!e.users.Contains(info.path)) e.users.Add(info.path);
+                var smr = info.r as SkinnedMeshRenderer;
+                var mf = info.r.GetComponent<MeshFilter>();
+                var mesh = smr != null ? smr.sharedMesh : mf != null && !(info.r is ParticleSystemRenderer) ? mf.sharedMesh : null;
+                if (mesh == null || swap.slot < 0 || swap.slot >= mesh.subMeshCount) continue;
+                if (e.uvInRange && !UVsInRange(mesh, swap.slot)) e.uvInRange = false;
+                float area = SubmeshArea(mesh, swap.slot, info.r.transform.lossyScale);
+                float headShare = smr != null ? HeadShare(mesh, swap.slot, smr.bones, head) : (head.Contains(info.r.transform) ? 1f : 0f);
+                float w = area * (1f + 3f * headShare);
+                AddTextureWeight(MainTexture(swap.material), w, area, headShare, info.path);
+                AddTextureWeight(EmissionTexture(swap.material), w * 0.5f, area, headShare, info.path);
+            }
         }
 
         HashSet<Transform> HeadSet()
@@ -324,7 +350,7 @@ namespace QuestKit
             TexEntry e;
             if (!texLookup.TryGetValue(t, out e))
             {
-                e = new TexEntry { tex = t, key = "tex:" + AssetKey(t), sourceSize = TextureUtil.SourceSize(t) };
+                e = new TexEntry { tex = t, key = "tex:" + AssetKey(t), sourceSize = TextureUtil.SourceSize(t), flat = TextureUtil.IsFlat(t) };
                 texLookup[t] = e;
                 textures.Add(e);
             }
@@ -380,7 +406,6 @@ namespace QuestKit
             return inHead / (float)idx.Length;
         }
 
-        // The per-vertex part of MeshMB: the only part mesh compression shrinks.
         public static float VertexMB(Mesh mesh)
         {
             long bytes = mesh.vertexCount * 64L;
@@ -388,9 +413,6 @@ namespace QuestKit
             return bytes / (1024f * 1024f);
         }
 
-        // Rough share of vertex data left after compression, from the romjob test builds
-        // (Medium halved the vertex streams; indices and shape keys are not compressed).
-        // Seam meshes the build keeps uncompressed are not known here, so this is a little low.
         float CompressionFactor(RendererInfo info)
         {
             if (compressExclude.Contains(info.path)) return 1f;
@@ -431,7 +453,6 @@ namespace QuestKit
             return bytes / (1024f * 1024f);
         }
 
-        // Poiyomi's alpha mask (lashes, lace): the texture and how it combines with the main alpha.
         public static Texture AlphaMask(Material m, out int mode)
         {
             mode = m.HasProperty("_MainAlphaMaskMode") ? (int)m.GetFloat("_MainAlphaMaskMode") : 0;
@@ -439,7 +460,6 @@ namespace QuestKit
             return m.GetTexture("_AlphaMask");
         }
 
-        // Applies the alpha mask to pixels read at w x h; with no main texture, pass white pixels.
         public static void ApplyAlphaMask(Material m, Color[] px, int w, int h)
         {
             int mode;
@@ -468,7 +488,13 @@ namespace QuestKit
         public static Texture MainTexture(Material m)
         {
             if (m.HasProperty("_MainTex")) return m.GetTexture("_MainTex");
-            return m.mainTexture;
+            var s = m.shader;
+            for (int i = 0; i < s.GetPropertyCount(); i++)
+                if ((s.GetPropertyFlags(i) & UnityEngine.Rendering.ShaderPropertyFlags.MainTexture) != 0 && s.GetPropertyType(i) == UnityEngine.Rendering.ShaderPropertyType.Texture)
+                    return m.GetTexture(s.GetPropertyName(i));
+            foreach (var p in new[] { "_BaseMap", "_BaseColorMap", "_Main", "_Albedo", "_AlbedoMap", "_Diffuse" })
+                if (m.HasTexture(p)) return m.GetTexture(p);
+            return null;
         }
 
         public static Texture EmissionTexture(Material m)
@@ -500,7 +526,6 @@ namespace QuestKit
                 string sn = m.shader.name;
                 e.transparent = sn.Contains("Transparent") || sn.Contains("Fade") || m.renderQueue >= 2500;
                 e.cutout = !e.transparent && (sn.Contains("Cutout") || m.renderQueue >= 2450);
-                // Fully clipped or fully clear: draws nothing on PC (a slot toggles swap a real material into).
                 bool alphaTest = e.cutout || m.IsKeywordEnabled("_ALPHATEST_ON");
                 float cutoff = m.HasProperty("_Cutoff") ? m.GetFloat("_Cutoff") : 0.5f;
                 float alpha = m.HasProperty("_Color") ? m.GetColor("_Color").a : 1f;
@@ -797,14 +822,11 @@ namespace QuestKit
             if (data != null && data.TryGet("opt:keepEdits", out v)) keepEdits = v == "1";
         }
 
-        // Called after PhysBone choices change, since kept PhysBones need their bones.
         public void FindUnusedBones()
         {
             unusedBones = Cleanup.UnusedBones(avatar, scan, physBones.Where(p => p.keep).SelectMany(p => p.Members));
         }
 
-        // Leaves renderers out of the build entirely. The triangle budget and merges are worked out
-        // without them, so nothing is spent on meshes that get deleted.
         public void ExcludeRenderers(IEnumerable<Renderer> excluded)
         {
             var set = new HashSet<Renderer>(excluded);
@@ -832,11 +854,8 @@ namespace QuestKit
             return renderers.FirstOrDefault(i => i.r == r);
         }
 
-        // ---------------------------------------------------------------- recommendations
-
         public float DefaultTextureBudget()
         {
-            // Mesh compression shrinks the vertex streams, which leaves more room for textures.
             float meshes = meshMB - renderers.Sum(i => i.vertexMB * (1f - CompressionFactor(i)));
             float forDownload = (QuestLimits.DownloadCapMB * 0.9f - meshes * DownloadMeshFactor) / DownloadTextureFactor;
             float forRank = target == Rank.VeryPoor ? 40f : QuestLimits.Limit(Stat.TextureMemoryMB, target);
@@ -881,16 +900,12 @@ namespace QuestKit
             if (atlasUserSet) atlas = av == "1";
             else
             {
-                // Atlasing costs resolution once textures no longer fit in one 2048 texture, which
-                // only pays off when the rank target needs fewer material slots.
                 atlas = true;
                 var groups = Atlas.Plan(this);
                 atlas = groups.Count > 0 && (target != Rank.VeryPoor || groups.All(g => g.scale >= 0.99f));
             }
         }
 
-        // How much light the emission really adds: colour x strength x the emission map's lit pixels.
-        // A dark part with a faint glow (an iris over a white eye) reads as its colour, not as light.
         static float GlowStrength(MatEntry e)
         {
             float g = QuestBuilder.EmissionColorFor(e.src).maxColorComponent;
@@ -1026,14 +1041,11 @@ namespace QuestKit
             return notes;
         }
 
-        // Collision checks are the scarce part. First every PhysBone gets its most useful collider
-        // (floors first: they keep chains out of the ground), then the rest go by importance.
         public void AssignColliders(List<PBEntry> chosen, int capC, int capK)
         {
             int k = 0;
             var used = new HashSet<Component>();
             foreach (var e in chosen) { e.keptColliders.Clear(); e.trimColliders = false; }
-            // Pass 0 goes cheapest first so small chains (tails, ears) aren't starved by one big one.
             var passes = new[] { chosen.OrderBy(x => x.Transforms).ToList(), chosen.OrderByDescending(x => x.weight).ToList() };
             for (int pass = 0; pass < 2; pass++)
             {
@@ -1045,7 +1057,6 @@ namespace QuestKit
                     foreach (var c in candidates)
                     {
                         if (e.keptColliders.Contains(c)) continue;
-                        // Left/right colliders only make sense together, or one leg goes through the cloth.
                         var group = new List<Component> { c };
                         var twin = Twin(c, e.colliders);
                         if (twin != null && !e.keptColliders.Contains(twin)) group.Add(twin);
@@ -1076,11 +1087,8 @@ namespace QuestKit
             return col != null && col.shapeType == VRC.Dynamics.VRCPhysBoneColliderBase.ShapeType.Plane;
         }
 
-        // Knapsack over component and transform caps. Value grows slower than the vertex count so
-        // one huge chain doesn't automatically beat several smaller ones.
         List<PBEntry> PickPhysBones(int capPB, int capT)
         {
-            // Each PhysBone can be left out, kept whole, or kept thinned (most of the look, fewer bones).
             var items = physBones.Where(e => (e.CanThin ? e.thinTransforms : e.transforms) <= capT).ToList();
             int n = items.Count;
             var best = new float[n + 1, capPB + 1, capT + 1];
@@ -1140,8 +1148,6 @@ namespace QuestKit
             }
         }
 
-        // Spend the texture budget where it shows most: start small, keep doubling the texture
-        // with the highest weight per pixel until the budget runs out.
         public void FitTextures()
         {
             var used = new HashSet<Texture>();
@@ -1160,6 +1166,7 @@ namespace QuestKit
                 t.used = used.Contains(t.tex);
                 if (!t.used) continue;
                 if (t.userSize > 0) { t.size = Mathf.Min(t.userSize, t.sourceSize); spent += t.MB(t.size) * Copies(t); }
+                else if (t.flat) { t.size = Mathf.Min(TextureUtil.FlatSize, t.sourceSize); t.recommended = t.size; spent += t.MB(t.size) * Copies(t); }
                 else { t.size = Mathf.Min(t.IsFace ? 1024 : 256, t.sourceSize); spent += t.MB(t.size) * Copies(t); auto.Add(t); }
             }
 
@@ -1182,7 +1189,6 @@ namespace QuestKit
             foreach (var t in auto) t.recommended = t.size;
         }
 
-        // Additive and Multiply each need their own baked copy of the texture.
         int Copies(TexEntry t)
         {
             var modes = new HashSet<MatMode>();
@@ -1193,8 +1199,6 @@ namespace QuestKit
             }
             return Mathf.Max(1, modes.Count);
         }
-
-        // ---------------------------------------------------------------- projected stats
 
         public Dictionary<Stat, float> Project()
         {
@@ -1261,9 +1265,6 @@ namespace QuestKit
             return s;
         }
 
-        // Splits the triangle target across meshes: each keeps min(1, k * importance) of its
-        // triangles, with k found so the total lands on the target. Head meshes and the viseme mesh
-        // count more, so faces keep their detail while clothing gives up the most.
         public void ComputeRatios()
         {
             foreach (var i in renderers) i.ratio = 1f;
@@ -1282,7 +1283,6 @@ namespace QuestKit
             foreach (var i in live) i.ratio = Mathf.Clamp(lo * weight(i), 0.05f, 1f);
         }
 
-        // Material slots after merging and atlasing: each final mesh draws each distinct material once.
         int FinalSlots(HashSet<Component> removed)
         {
             var groupOf = new Dictionary<Material, string>();
@@ -1325,15 +1325,11 @@ namespace QuestKit
             return slots;
         }
 
-        // ---------------------------------------------------------------- persistence
-
-        // Run again after material modes change: only Toon Standard meshes can take the colour radial.
         public void PlanColorRadials()
         {
             foreach (var e in materials) e.colorScale = 0;
             colorRadials = convertColorToggles ? ColorRadials.Analyze(this) : null;
             if (colorRadials == null || colorRadials.colorize.Count == 0) return;
-            // One brightening for all colourable materials, so a single colour curve fits them all.
             float top = 0.05f;
             foreach (var m in colorRadials.colorize)
             {
@@ -1390,12 +1386,13 @@ namespace QuestKit
         }
     }
 
-    // Finds what the avatar's animations and toggle components touch.
     public class AnimationScan
     {
         public HashSet<string> togglePaths = new HashSet<string>();
         public HashSet<string> blendShapePaths = new HashSet<string>();
         public HashSet<string> materialPaths = new HashSet<string>();
+        public struct Swap { public string path; public int slot; public Material material; }
+        public List<Swap> swaps = new List<Swap>();
         public HashSet<string> parameters = new HashSet<string>();
         public HashSet<string> protectedShapes = new HashSet<string>();
         public Dictionary<string, HashSet<string>> shapeNames = new Dictionary<string, HashSet<string>>();
@@ -1417,7 +1414,6 @@ namespace QuestKit
             {
                 foreach (var l in desc.baseAnimationLayers ?? new VRCAvatarDescriptor.CustomAnimLayer[0]) AddController(l.animatorController, "", seen);
                 foreach (var l in desc.specialAnimationLayers ?? new VRCAvatarDescriptor.CustomAnimLayer[0]) AddController(l.animatorController, "", seen);
-                // Visemes and blinking find their mesh through the descriptor, not an animation.
                 if (desc.VisemeSkinnedMesh != null) blendShapePaths.Add(QuestPlan.RelPath(root, desc.VisemeSkinnedMesh.transform));
                 if (desc.VisemeBlendShapes != null) foreach (var v in desc.VisemeBlendShapes) if (!string.IsNullOrEmpty(v)) protectedShapes.Add(v);
                 var eyelids = desc.customEyeLookSettings.eyelidsBlendshapes;
@@ -1448,7 +1444,6 @@ namespace QuestKit
                         prefix = rel != null && !string.IsNullOrEmpty(rel.stringValue) ? rel.stringValue : QuestPlan.RelPath(root, c.transform);
                 }
 
-                // A VRCFury Full Controller's paths are relative to the object it sits on.
                 if (vrcFury)
                 {
                     var over = so.FindProperty("content.rootObjOverride");
@@ -1462,9 +1457,17 @@ namespace QuestKit
                 bool shapeChanger = toolComponent && typeName.Contains("ShapeChanger");
                 var changedShapes = new HashSet<string>();
                 var changedPaths = new HashSet<string>();
+                if (toolComponent && typeName.Contains("MaterialSwap")) AddMaterialSwap(so, root);
                 var it = so.GetIterator();
                 while (it.Next(true))
                 {
+                    Transform slotTarget;
+                    if (toolComponent && SlotReference(it, root, out slotTarget))
+                    {
+                        var owner = it.propertyPath.Substring(0, it.propertyPath.LastIndexOf('.') + 1);
+                        var mat = so.FindProperty(owner + "Material") ?? so.FindProperty(owner + "mat.objRef");
+                        AddSwap(QuestPlan.RelPath(root, slotTarget), it.intValue, mat != null ? mat.objectReferenceValue as Material : null);
+                    }
                     if (vrcFury && it.propertyType == SerializedPropertyType.String && !string.IsNullOrEmpty(it.stringValue))
                     {
                         toolStrings.Add(it.stringValue);
@@ -1515,6 +1518,58 @@ namespace QuestKit
             }
         }
 
+        public static bool SlotReference(SerializedProperty p, Transform root, out Transform target)
+        {
+            target = null;
+            if (p.propertyType != SerializedPropertyType.Integer || (p.name != "MaterialIndex" && p.name != "materialIndex")) return false;
+            int dot = p.propertyPath.LastIndexOf('.');
+            if (dot < 0) return false;
+            var owner = p.propertyPath.Substring(0, dot + 1);
+            var renderer = p.serializedObject.FindProperty(owner + "renderer");
+            if (renderer != null && renderer.propertyType == SerializedPropertyType.ObjectReference)
+            {
+                var r = renderer.objectReferenceValue as Renderer;
+                target = r != null ? r.transform : null;
+            }
+            else target = ObjectReference(p.serializedObject, owner + "Object", root);
+            return target != null && target.IsChildOf(root);
+        }
+
+        static Transform ObjectReference(SerializedObject so, string path, Transform root)
+        {
+            var direct = so.FindProperty(path + ".targetObject");
+            var go = direct != null ? direct.objectReferenceValue as GameObject : null;
+            if (go != null && go.transform.IsChildOf(root)) return go.transform;
+            var text = so.FindProperty(path + ".referencePath");
+            if (text == null || string.IsNullOrEmpty(text.stringValue)) return null;
+            return text.stringValue == "$$$AVATAR_ROOT$$$" ? root : root.Find(text.stringValue);
+        }
+
+        void AddSwap(string path, int slot, Material m)
+        {
+            materialPaths.Add(path);
+            if (m != null && !swaps.Any(s => s.material == m && s.path == path && s.slot == slot)) swaps.Add(new Swap { path = path, slot = slot, material = m });
+        }
+
+        void AddMaterialSwap(SerializedObject so, Transform root)
+        {
+            var list = so.FindProperty("m_swaps");
+            if (list == null) return;
+            var top = ObjectReference(so, "m_root", root) ?? root;
+            for (int i = 0; i < list.arraySize; i++)
+            {
+                var from = list.GetArrayElementAtIndex(i).FindPropertyRelative("From");
+                var to = list.GetArrayElementAtIndex(i).FindPropertyRelative("To");
+                if (from == null || to == null || from.objectReferenceValue == null) continue;
+                foreach (var r in top.GetComponentsInChildren<Renderer>(true))
+                {
+                    var mats = r.sharedMaterials;
+                    for (int s = 0; s < mats.Length; s++)
+                        if (mats[s] == from.objectReferenceValue) AddSwap(QuestPlan.RelPath(root, r.transform), s, to.objectReferenceValue as Material);
+                }
+            }
+        }
+
         void AddToolTarget(string typeName, string path)
         {
             if (typeName.Contains("MergeArmature") || typeName.Contains("BoneProxy") || typeName.Contains("MenuInstaller")) return;
@@ -1555,6 +1610,12 @@ namespace QuestKit
             {
                 if (!b.propertyName.StartsWith("m_Materials")) continue;
                 var path = Join(prefix, b.path);
+                int slot = QuestBuilder.SlotOf(b.propertyName);
+                foreach (var k in AnimationUtility.GetObjectReferenceCurve(clip, b))
+                {
+                    var m = k.value as Material;
+                    if (m != null && !swaps.Any(s => s.material == m && s.path == path && s.slot == slot)) swaps.Add(new Swap { path = path, slot = slot, material = m });
+                }
                 if (materialPaths.Add(path))
                     warnings.Add("\"" + path + "\" swaps materials in an animation. The Quest copy gets its own clip that swaps to the Quest materials.");
             }
@@ -1567,7 +1628,6 @@ namespace QuestKit
             return a + "/" + b;
         }
 
-        // SPS (VRCFury plugs and sockets) bakes its mesh at upload, so it must stay its own renderer.
         public bool IsSps(Transform root, Transform t)
         {
             for (var x = t; x != null && x != root; x = x.parent)
@@ -1575,7 +1635,6 @@ namespace QuestKit
             return false;
         }
 
-        // Everything that can turn this object on or off: toggles on itself or any parent.
         public string ToggleSignature(Transform root, Transform t)
         {
             var parts = new List<string>();

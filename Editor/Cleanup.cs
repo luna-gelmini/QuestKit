@@ -9,10 +9,6 @@ namespace QuestKit
 {
     public static class Cleanup
     {
-        // ---------------------------------------------------------------- shape keys
-
-        // Shape keys nothing can drive: not animated, not visemes or blinking, not used by a shape
-        // changer. Returns null when every key may be in use (VRCFury, or a shape changer on it).
         public static List<string> UnusedShapes(Mesh mesh, string path, AnimationScan anim)
         {
             if (mesh == null || mesh.blendShapeCount == 0 || anim.allShapesUsed || anim.allShapesPaths.Contains(path)) return null;
@@ -45,8 +41,6 @@ namespace QuestKit
             return bytes / (1024f * 1024f);
         }
 
-        // Removes the named shape keys. Ones the renderer has turned up are baked into the mesh
-        // first, so it looks the same.
         public static Mesh RemoveShapes(SkinnedMeshRenderer smr, Mesh mesh, HashSet<string> remove)
         {
             var weights = new Dictionary<string, float>();
@@ -96,10 +90,23 @@ namespace QuestKit
             return m;
         }
 
-        // ---------------------------------------------------------------- bones
+        public static void RemapEyelids(GameObject pc, GameObject copy)
+        {
+            var from = pc.GetComponent<VRCAvatarDescriptor>();
+            var desc = copy.GetComponent<VRCAvatarDescriptor>();
+            if (from == null || desc == null) return;
+            var src = from.customEyeLookSettings;
+            var dst = desc.customEyeLookSettings;
+            if (src.eyelidsBlendshapes == null || src.eyelidsSkinnedMesh == null || dst.eyelidsSkinnedMesh == null) return;
+            var a = src.eyelidsSkinnedMesh.sharedMesh;
+            var b = dst.eyelidsSkinnedMesh.sharedMesh;
+            if (a == null || b == null) return;
+            dst.eyelidsBlendshapes = src.eyelidsBlendshapes
+                .Select(i => i < 0 || i >= a.blendShapeCount ? -1 : b.GetBlendShapeIndex(a.GetBlendShapeName(i))).ToArray();
+            desc.customEyeLookSettings = dst;
+            EditorUtility.SetDirty(desc);
+        }
 
-        // Bones that deform nothing and that nothing else needs. They are counted by VRChat as long
-        // as a skinned mesh lists them.
         public static HashSet<Transform> UnusedBones(GameObject avatar, AnimationScan anim, IEnumerable<VRCPhysBone> keptPhysBones)
         {
             var root = avatar.transform;
@@ -172,8 +179,6 @@ namespace QuestKit
             foreach (Transform c in t) AddChain(c, ignore, into);
         }
 
-        // Points every skinned mesh's references to unused bones at the nearest kept ancestor (the
-        // weights there are zero, so nothing moves), then deletes unused bones with nothing needed below.
         public static int RemoveBones(GameObject avatar, HashSet<Transform> unused)
         {
             foreach (var smr in avatar.GetComponentsInChildren<SkinnedMeshRenderer>(true))

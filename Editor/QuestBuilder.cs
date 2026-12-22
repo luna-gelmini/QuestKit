@@ -9,6 +9,22 @@ namespace QuestKit
 {
     public static class QuestBuilder
     {
+        public static int SlotOf(string property)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(property, @"^m_Materials.*\[(\d+)\]");
+            return m.Success ? int.Parse(m.Groups[1].Value) : -1;
+        }
+
+        static string MaterialFolder(QuestPlan plan, MatEntry e, string folder)
+        {
+            var name = Safe(e.src.name).ToLowerInvariant();
+            if (plan.materials.First(x => Safe(x.src.name).ToLowerInvariant() == name) == e) return folder;
+            var own = folder + "/" + Safe(e.key.Substring(4)).Replace(':', '_');
+            Directory.CreateDirectory(own);
+            AssetDatabase.ImportAsset(own);
+            return own;
+        }
+
         public static GameObject Build(QuestPlan plan, System.Action<GameObject> afterBuild = null)
         {
             var src = plan.avatar;
@@ -103,15 +119,13 @@ namespace QuestKit
                 e.bakedMain = null;
                 if (e.mode == MatMode.Drop || e.mode == MatMode.Keep || e.mode == MatMode.Hidden) continue;
                 var tex = plan.Tex(e.mainTex);
-                e.bakedMain = LilLooks.BakeLayers(e.src, e.mainTex, folder, tex != null ? tex.size : 1024, out e.tintBaked);
+                e.bakedMain = LilLooks.BakeLayers(e.src, e.mainTex, MaterialFolder(plan, e, folder), tex != null ? tex.size : 1024, out e.tintBaked);
             }
 
             Progress("Converting materials", 0.2f);
             var questMats = new Dictionary<Material, Material>();
             foreach (var e in plan.materials)
-                if (e.mode != MatMode.Drop) questMats[e.src] = MakeMaterial(plan, e, folder);
-            // Same-named duplicates (Poiyomi's lock on upload leaves "Body 3.mat" and "Body 3_0.mat")
-            // share one plan entry; map every one of them to its Quest material.
+                if (e.mode != MatMode.Drop) questMats[e.src] = MakeMaterial(plan, e, MaterialFolder(plan, e, folder));
             foreach (var r in copy.GetComponentsInChildren<Renderer>(true))
                 foreach (var m in r.sharedMaterials)
                 {
@@ -120,7 +134,11 @@ namespace QuestKit
                     if (me != null && questMats.ContainsKey(me.src)) questMats[m] = questMats[me.src];
                 }
 
+            var sameTex = Dedupe.Apply(plan, questMats, folder, out plan.lastShared);
+            if (plan.lastShared != null) Debug.Log("Quest Kit: " + plan.lastShared);
+
             Progress("Rebuilding meshes", 0.45f);
+            var movedSlots = new Dictionary<string, int[]>();
             foreach (var r in copy.GetComponentsInChildren<Renderer>(true))
             {
                 var mats = r.sharedMaterials;
@@ -130,10 +148,11 @@ namespace QuestKit
                     var me = plan.Mat(mats[i]);
                     if (me == null || me.mode != MatMode.Drop) keep.Add(i);
                 }
+                if (keep.Count < mats.Length)
+                    movedSlots[QuestPlan.RelPath(copy.transform, r.transform)] = Enumerable.Range(0, mats.Length).Select(i => keep.IndexOf(i)).ToArray();
                 var smr = r as SkinnedMeshRenderer;
                 var mf = r.GetComponent<MeshFilter>();
                 var mesh = smr != null ? smr.sharedMesh : (mf != null && !(r is ParticleSystemRenderer) ? mf.sharedMesh : null);
-                // Parts Poiyomi hides by UV tile (often toggles that start off) are cut out: Quest shaders can't hide them.
                 var cut = UdimDiscard.Apply(mesh, mats);
                 if (cut != null)
                 {
@@ -204,26 +223,30 @@ namespace QuestKit
 
             Progress("Merging meshes", 0.65f);
             var mergedPaths = new Dictionary<string, string>();
-            foreach (var g in plan.merges.Where(x => x.enabled))
+            var mergeGroups = plan.merges.Where(x => x.enabled).Select(g => new
             {
-                var members = g.members.Select(m => map.Get(m) as SkinnedMeshRenderer).Where(m => m != null && m.sharedMesh != null).ToList();
-                var baseR = map.Get(g.baseRenderer) as SkinnedMeshRenderer;
+                members = g.members.Select(m => map.Get(m) as SkinnedMeshRenderer).Where(m => m != null && m.sharedMesh != null).ToList(),
+                baseR = map.Get(g.baseRenderer) as SkinnedMeshRenderer
+            }).ToList();
+            foreach (var g in mergeGroups)
+            {
+                var members = g.members;
+                var baseR = g.baseR;
                 if (members.Count < 2 || baseR == null) continue;
                 var basePath = QuestPlan.RelPath(copy.transform, baseR.transform);
                 foreach (var m in members)
                     if (m != baseR) mergedPaths[QuestPlan.RelPath(copy.transform, m.transform)] = basePath;
                 MeshMerger.Merge(members, baseR);
             }
+            Cleanup.RemapEyelids(src, copy);
 
             Progress("Fixing animations", 0.7f);
             var animFolder = folder + "/Animations";
             AssetDatabase.DeleteAsset(animFolder);
             Directory.CreateDirectory(animFolder);
             AssetDatabase.Refresh();
-            AnimationRemap.Apply(copy, plan, mergedPaths, questMats, animFolder);
+            AnimationRemap.Apply(copy, plan, mergedPaths, movedSlots, questMats, animFolder);
             plan.lastColorToggles = ColorRadials.Apply(copy, plan, animFolder);
-            // VRChat ignores the root Animator's controller, but the upload still bundles it. A PC
-            // controller there pulls every PC clip, material and texture into the Quest upload.
             var rootAnimator = copy.GetComponent<Animator>();
             if (rootAnimator != null && rootAnimator.runtimeAnimatorController != null) rootAnimator.runtimeAnimatorController = null;
 
@@ -252,6 +275,12 @@ namespace QuestKit
                 }
             }
 
+            foreach (var r in copy.GetComponentsInChildren<Renderer>(true))
+            {
+                if (r is ParticleSystemRenderer || plan.renderers.Any(i => i.materialsAnimated && i.path == QuestPlan.RelPath(copy.transform, r.transform))) continue;
+                JoinSameMaterial(r);
+            }
+
             if (plan.removeBones)
             {
                 Progress("Removing unused bones", 0.74f);
@@ -273,12 +302,10 @@ namespace QuestKit
                 var relPath = QuestPlan.RelPath(copy.transform, r.transform);
                 var level = MeshCompression.LevelFor(plan, r, relPath, seams);
                 bool questShaders = r.sharedMaterials.All(m => m != null && UsesUV0Only(m.shader));
-                // Tangents only feed normal maps.
                 bool dropTangents = !r.sharedMaterials.Any(m => m != null && m.HasProperty("_BumpMap") && m.GetTexture("_BumpMap") != null)
                     && mesh.HasVertexAttribute(UnityEngine.Rendering.VertexAttribute.Tangent);
                 if (AssetDatabase.Contains(mesh))
                 {
-                    // A PC mesh asset the build left alone: copy it when there is something to save, never edit it.
                     bool saves = level != ModelImporterMeshCompression.Off || dropTangents || (questShaders && HasExtraVertexData(mesh, r.sharedMaterials));
                     if (!saves || !mesh.isReadable) continue;
                     var copyMesh = Object.Instantiate(mesh);
@@ -300,40 +327,65 @@ namespace QuestKit
                 Progress("Setting Quest texture sizes", 0.85f);
                 var used = plan.textures.Where(x => x.used).ToList();
                 TextureBackup.Save(folder, used.Select(x => x.tex));
-                foreach (var t in used) TextureUtil.SetAndroidSize(t.tex, t.size);
+                foreach (var t in used)
+                {
+                    var shared = used.Where(o => o == t || (sameTex.ContainsKey(o.tex) && sameTex[o.tex] == t.tex));
+                    TextureUtil.SetAndroidSize(t.tex, shared.Max(o => o.size));
+                }
                 var detail = DetailTextures(copy).Where(x => !used.Any(u => u.tex == x)).ToList();
                 TextureBackup.Save(folder, detail);
-                // Matcaps are soft lighting lookups: 256 is plenty.
                 var matcaps = new HashSet<Texture>(copy.GetComponentsInChildren<Renderer>(true).SelectMany(r => r.sharedMaterials)
                     .Where(m => m != null && m.HasProperty("_Matcap")).SelectMany(m => new[] { m.GetTexture("_Matcap"), m.HasProperty("_MatcapMask") ? m.GetTexture("_MatcapMask") : null }).Where(x => x != null));
-                foreach (var x in detail) TextureUtil.SetAndroidSize(x, Mathf.Min(matcaps.Contains(x) ? 256 : 512, TextureUtil.SourceSize(x)));
+                foreach (var x in detail) TextureUtil.SetAndroidSize(x, Mathf.Min(TextureUtil.IsFlat(x) ? TextureUtil.FlatSize : matcaps.Contains(x) ? 256 : 512, TextureUtil.SourceSize(x)));
             }
 
             AssetDatabase.SaveAssets();
             plan.lastCompression.Clear();
             if (compressed.Count > 0)
             {
-                // Compression only happens when the bundle is built, so the preview can't show it:
-                // build the meshes for real and measure what changed.
                 Progress("Checking mesh compression", 0.9f);
                 plan.lastCompression = MeshCompression.Verify(compressed, copy.transform);
                 if (levelsOff > 0) plan.lastCompression.Insert(1, levelsOff + " mesh(es) kept uncompressed (shared seam or excluded): " + string.Join(", ", seams.Select(x => x.name).Concat(plan.compressExclude.Select(x => x.Substring(x.LastIndexOf('/') + 1))).Distinct().ToArray()));
                 Debug.Log("Quest Kit mesh compression check:\n" + string.Join("\n", plan.lastCompression.ToArray()));
             }
             EditorUtility.ClearProgressBar();
+            plan.lastChecks = BuildCheck.Numbers(plan, copy);
             if (afterBuild != null) afterBuild(copy);
             IgnoreNewChildren();
             if (edits.Count > 0)
             {
                 var failed = new List<string>();
+                if (Edits.DropSwings(copy, edits) > 0) Edits.SaveEdits(folder, edits);
                 plan.lastEdits = Edits.Apply(copy, edits, failed);
                 foreach (var f in failed) plan.lastNotes.Add("Could not re-apply your edit: " + f);
             }
             else plan.lastEdits = 0;
             Edits.SaveSnapshot(copy, folder);
+            plan.lastChecks.AddRange(BuildCheck.Behaviour(plan, copy));
+            foreach (var c in plan.lastChecks.Where(c => !c.ok))
+                Debug.LogWarning("Quest Kit check: " + c.name + ": expected " + c.expected + ", got " + c.result + (string.IsNullOrEmpty(c.hint) ? "" : ". " + c.hint), copy);
             Report.Save(plan, copy, folder);
             Selection.activeGameObject = copy;
             return copy;
+        }
+
+        static void JoinSameMaterial(Renderer r)
+        {
+            var smr = r as SkinnedMeshRenderer;
+            var mf = r.GetComponent<MeshFilter>();
+            var mesh = smr != null ? smr.sharedMesh : mf != null ? mf.sharedMesh : null;
+            var mats = r.sharedMaterials;
+            if (mesh == null || !mesh.isReadable || mats.Length != mesh.subMeshCount || mats.Any(m => m == null) || mats.Distinct().Count() == mats.Length) return;
+            for (int s = 0; s < mesh.subMeshCount; s++) if (mesh.GetTopology(s) != MeshTopology.Triangles) return;
+            var final = mats.Distinct().ToArray();
+            var parts = final.Select(m => Enumerable.Range(0, mats.Length).Where(s => mats[s] == m).SelectMany(s => mesh.GetTriangles(s)).ToArray()).ToList();
+            var joined = Object.Instantiate(mesh);
+            joined.name = mesh.name;
+            joined.subMeshCount = final.Length;
+            for (int s = 0; s < final.Length; s++) joined.SetTriangles(parts[s], s, false);
+            joined.bounds = mesh.bounds;
+            if (smr != null) smr.sharedMesh = joined; else mf.sharedMesh = joined;
+            r.sharedMaterials = final;
         }
 
         static Texture EmissionMask(Material m)
@@ -341,6 +393,64 @@ namespace QuestKit
             foreach (var prop in new[] { "_EmissionBlendMask", "_EmissionMask" })
                 if (m.HasProperty(prop) && m.GetTexture(prop) != null) return m.GetTexture(prop);
             return null;
+        }
+
+        static Texture BakeGlow(QuestPlan plan, MatEntry e, string folder)
+        {
+            var m = e.src;
+            var mask = EmissionMask(m);
+            if (!e.emissive || e.emissionTex == null || mask == null) return null;
+            var tex = plan.Tex(e.mainTex);
+            int size = Mathf.Clamp(tex != null ? tex.size : 512, 256, 1024);
+            var sum = new Color[size * size];
+            foreach (var x in new[] { "", "1", "2", "3" })
+            {
+                Texture map = e.emissionTex, slotMask = mask;
+                float strength = 1f;
+                var color = EmissionColorFor(m);
+                if (x != "")
+                {
+                    if (!m.HasProperty("_EnableEmission" + x) || m.GetFloat("_EnableEmission" + x) < 0.5f || !m.HasProperty("_EmissionColor" + x)) continue;
+                    map = m.HasProperty("_EmissionMap" + x) ? m.GetTexture("_EmissionMap" + x) : null;
+                    slotMask = m.HasProperty("_EmissionMask" + x) ? m.GetTexture("_EmissionMask" + x) : null;
+                    if (map == null || slotMask == null) continue;
+                    if (slotMask == mask && m.HasProperty("_EmissionCenterOutEnabled" + x) && m.GetFloat("_EmissionCenterOutEnabled" + x) > 0.5f) continue;
+                    color = m.GetColor("_EmissionColor" + x);
+                    strength = m.HasProperty("_EmissionStrength" + x) ? m.GetFloat("_EmissionStrength" + x) : 1f;
+                }
+                int pi = m.shader.FindPropertyIndex("_EmissionColor" + x);
+                bool hdr = pi >= 0 && (m.shader.GetPropertyFlags(pi) & UnityEngine.Rendering.ShaderPropertyFlags.HDR) != 0;
+                if (!hdr) { float peak = Mathf.Max(1f, color.maxColorComponent); color = (color / peak).linear * peak; }
+                bool poiyomi = m.HasProperty("_EnableEmission");
+                string mapProp = "_EmissionMap" + x, maskProp = poiyomi ? "_EmissionMask" + x : "_EmissionBlendMask";
+                var a = Square(map, size, m, mapProp);
+                var b = Square(slotMask, size, m, maskProp);
+                for (int i = 0; i < sum.Length; i++)
+                {
+                    var c = a[i].linear * color * strength;
+                    var k = b[i].linear;
+                    sum[i] += poiyomi ? c * k.r : new Color(c.r * k.r, c.g * k.g, c.b * k.b) * b[i].a;
+                }
+            }
+            for (int i = 0; i < sum.Length; i++)
+            {
+                var c = new Color(Mathf.Clamp01(sum[i].r), Mathf.Clamp01(sum[i].g), Mathf.Clamp01(sum[i].b)).gamma;
+                c.a = 1;
+                sum[i] = c;
+            }
+            var t = TextureUtil.WritePng(sum, size, size, folder + "/" + Safe(m.name) + "_Glow.png");
+            TextureUtil.SetAndroidSize(t, size);
+            return t;
+        }
+
+        static Color[] Square(Texture t, int size, Material m, string prop)
+        {
+            int w, h;
+            var px = TextureUtil.Read(t, size, out w, out h, m.HasProperty(prop) ? m.GetTextureScale(prop) : Vector2.one, m.HasProperty(prop) ? m.GetTextureOffset(prop) : Vector2.zero);
+            if (w == size && h == size) return px;
+            var r = new Color[size * size];
+            for (int y = 0; y < size; y++) for (int x = 0; x < size; x++) r[y * size + x] = px[y * h / size * w + x * w / size];
+            return r;
         }
 
         static IEnumerable<Texture> DetailTextures(GameObject copy)
@@ -400,7 +510,6 @@ namespace QuestKit
             return pb;
         }
 
-        // Thinned chains leave the simulation and copy the local rotation of the chains beside them.
         static void Thin(PBEntry e, VRCPhysBone pb, ObjectMap map)
         {
             foreach (var t in e.thinIgnored)
@@ -426,9 +535,6 @@ namespace QuestKit
             }
         }
 
-        // Builds the Quest copy as an LZMA Android asset bundle, the way VRChat packs uploads, and
-        // returns its size in bytes. Modular Avatar and VRCFury don't run here, so their additions
-        // aren't counted.
         public static GameObject FitToSize(QuestPlan plan, float targetMB, List<string> log)
         {
             GameObject copy = null;
@@ -438,12 +544,11 @@ namespace QuestKit
                 long bytes = MeasureAndroid(copy);
                 if (bytes <= 0) { log.Add("Android build failed, see the Console"); break; }
                 float mb = bytes / (1024f * 1024f);
-                Report.SetMeasured(FolderFor(plan.outputName), mb);
+                Report.SetMeasured(FolderFor(plan.outputName), mb, lastWeights);
                 log.Add("Try " + attempt + ": texture budget " + plan.textureBudgetMB.ToString("0.0") + " MB, "
                     + (plan.reduce ? plan.triTarget + " triangles" : "no reduction") + ", " + plan.meshCompression + " compression" + (plan.highForHidden ? " (High hidden)" : "") + " -> " + mb.ToString("0.00") + " MB");
                 if (mb <= targetMB) return copy;
                 float f = targetMB / mb * 0.95f;
-                // Compression costs nothing visible, so it goes before smaller textures or decimation.
                 if (plan.meshCompression < ModelImporterMeshCompression.Medium)
                 {
                     plan.meshCompression = ModelImporterMeshCompression.Medium;
@@ -470,8 +575,11 @@ namespace QuestKit
             return copy;
         }
 
+        public static List<Weights.Item> lastWeights = new List<Weights.Item>();
+
         public static long MeasureAndroid(GameObject quest)
         {
+            lastWeights = new List<Weights.Item>();
             string folder = "Assets/QuestKit/Generated";
             Directory.CreateDirectory(folder);
             var prefabPath = folder + "/_measure.prefab";
@@ -484,8 +592,10 @@ namespace QuestKit
                 if (Directory.Exists(outDir)) Directory.Delete(outDir, true);
                 Directory.CreateDirectory(outDir);
                 var build = new AssetBundleBuild { assetBundleName = "measure", assetNames = new[] { prefabPath } };
+                if (File.Exists("Library/LastBuild.buildreport")) File.Delete("Library/LastBuild.buildreport");
                 var manifest = BuildPipeline.BuildAssetBundles(outDir, new[] { build }, BuildAssetBundleOptions.ForceRebuildAssetBundle, BuildTarget.Android);
                 if (manifest == null) return -1;
+                lastWeights = Weights.FromLastBuild();
                 return new FileInfo(Path.Combine(outDir, "measure")).Length;
             }
             finally
@@ -495,8 +605,6 @@ namespace QuestKit
             }
         }
 
-        // The SDK adds its VRC_* defines to Android when you switch platforms. Building without
-        // switching needs them too, or packages that check them (Gesture Manager) won't compile.
         static void CopyVrcDefinesToAndroid()
         {
             var pc = PlayerSettings.GetScriptingDefineSymbolsForGroup(BuildTargetGroup.Standalone).Split(';');
@@ -512,7 +620,6 @@ namespace QuestKit
             EditorUtility.DisplayProgressBar("Quest Kit", what, f);
         }
 
-        // One folder per output, so builds of different copies (Quest, PS1) never overwrite each other.
         public static string FolderFor(string outputName)
         {
             return "Assets/QuestKit/Generated/" + Safe(outputName);
@@ -524,15 +631,13 @@ namespace QuestKit
             return s.Replace('/', '_');
         }
 
-        // ---------------------------------------------------------------- materials
-
-        // The exact material the build makes, kept in memory, for the live preview.
         public static Material PreviewMaterial(QuestPlan plan, MatEntry e)
         {
             if (e.mode == MatMode.Drop || e.mode == MatMode.Hidden) return null;
             if (e.mode == MatMode.Keep) return e.src;
             var wasBaked = e.bakedMain;
             var wasTint = e.tintBaked;
+            var wasGlow = e.bakedGlow;
             TextureUtil.InMemory = true;
             try
             {
@@ -545,6 +650,7 @@ namespace QuestKit
                 TextureUtil.InMemory = false;
                 e.bakedMain = wasBaked;
                 e.tintBaked = wasTint;
+                e.bakedGlow = wasGlow;
             }
         }
 
@@ -554,6 +660,7 @@ namespace QuestKit
             var m = e.src;
             Material q;
             string suffix;
+            e.bakedGlow = e.mode == MatMode.Hidden ? null : BakeGlow(plan, e, folder);
             Color tint = m.HasProperty("_Color") ? m.GetColor("_Color") : Color.white;
             if (e.tintBaked && e.bakedMain != null) tint = new Color(1, 1, 1, tint.a);
             var tex = plan.Tex(e.mainTex);
@@ -563,7 +670,6 @@ namespace QuestKit
             {
                 case MatMode.Hidden:
                 {
-                    // Additive over black adds nothing: the surface stays invisible, the slot stays for toggles.
                     q = new Material(Shader.Find("VRChat/Mobile/Particles/Additive"));
                     suffix = "_Hidden";
                     var black = new Color[16];
@@ -586,16 +692,15 @@ namespace QuestKit
                         if (e.MainOrBaked != null) px = TextureUtil.ReadSource(e.MainOrBaked, out w, out h);
                         else
                         {
-                            // No main texture: the colour alone, shaped by the alpha mask.
                             w = h = 512;
                             px = new Color[w * h];
                             for (int i = 0; i < px.Length; i++) px[i] = Color.white;
                         }
                         QuestPlan.ApplyAlphaMask(m, px, w, h);
-                        Color glow = add && e.emissive ? EmissionColorFor(m) : Color.black;
+                        Color glow = add && e.emissive ? e.GlowColor : Color.black;
                         float cutoff = e.cutout && !e.transparent && m.HasProperty("_Cutoff") ? m.GetFloat("_Cutoff") : -1f;
                         Color[] glowMap = null;
-                        var glowTex = e.emissionTex != null ? e.emissionTex : EmissionMask(m);
+                        var glowTex = e.GlowTex != null ? e.GlowTex : EmissionMask(m);
                         if (add && e.emissive && glowTex != null)
                         {
                             int gw, gh;
@@ -607,7 +712,6 @@ namespace QuestKit
                             var c = px[i] * tint;
                             float a = px[i].a * tint.a;
                             if (cutoff >= 0) a = a >= cutoff ? 1f : 0f;
-                            // The part's own colour stays (an iris over a dark eye); the glow map only adds light.
                             var g = glow * (glowMap != null ? glowMap[i].grayscale : 0.5f) * a;
                             px[i] = add
                                 ? new Color(Mathf.Clamp01(c.r * a + g.r), Mathf.Clamp01(c.g * a + g.g), Mathf.Clamp01(c.b * a + g.b), 1)
@@ -627,8 +731,8 @@ namespace QuestKit
                     q.CopyPropertiesFromMaterial(m);
                     if (q.HasProperty("_MainTex")) q.SetTexture("_MainTex", e.MainOrBaked);
                     if (q.HasProperty("_Color")) q.SetColor("_Color", new Color(tint.r, tint.g, tint.b, 1));
-                    if (q.HasProperty("_EmissionMap") && e.emissive) q.SetTexture("_EmissionMap", e.emissionTex != null ? e.emissionTex : EmissionMask(m));
-                    if (q.HasProperty("_EmissionColor")) q.SetColor("_EmissionColor", e.emissive ? EmissionColorFor(m) : Color.black);
+                    if (q.HasProperty("_EmissionMap") && e.emissive) q.SetTexture("_EmissionMap", e.GlowTex != null ? e.GlowTex : EmissionMask(m));
+                    if (q.HasProperty("_EmissionColor")) q.SetColor("_EmissionColor", e.emissive ? e.GlowColor : Color.black);
                     q.renderQueue = -1;
                     break;
                 }
@@ -653,7 +757,6 @@ namespace QuestKit
                     q.SetColor("_Color", new Color(tint.r, tint.g, tint.b, 1));
                     if (e.colorScale > 0 && e.MainOrBaked != null)
                     {
-                        // Colour radial: brighter texture, darker colour, same look until the radial moves.
                         int cw, ch;
                         var cpx = TextureUtil.ReadSource(e.MainOrBaked, out cw, out ch);
                         float k = 1f / e.colorScale;
@@ -674,8 +777,8 @@ namespace QuestKit
                     if (m.HasProperty("_Cull")) q.SetFloat("_Culling", m.GetFloat("_Cull"));
                     if (e.emissive)
                     {
-                        q.SetTexture("_EmissionMap", e.emissionTex != null ? e.emissionTex : EmissionMask(m));
-                        q.SetColor("_EmissionColor", EmissionColorFor(m));
+                        q.SetTexture("_EmissionMap", e.GlowTex != null ? e.GlowTex : EmissionMask(m));
+                        q.SetColor("_EmissionColor", e.GlowColor);
                         q.SetFloat("_EmissionStrength", 1f);
                     }
                     else q.SetColor("_EmissionColor", Color.black);
@@ -703,7 +806,6 @@ namespace QuestKit
             return q;
         }
 
-        // lilToon scales emission by _EmissionBlend.
         public static Color EmissionColorFor(Material m)
         {
             if (!m.HasProperty("_EmissionColor")) return Color.black;
@@ -713,13 +815,11 @@ namespace QuestKit
             return new Color(glow.r, glow.g, glow.b, 1);
         }
 
-        // Follows lilToon's shadow settings: off means flat lighting, a wide blur means soft shading.
         public static string RampFor(Material m)
         {
             var kind = SkinKind(m);
             if (kind == 2) return "ShadowRampFlat";
             if (kind == 1) return "ShadowRampRealisticVerySoft";
-            // Poiyomi: Flat lighting has no shading at all; a weak shadow strength is close to it.
             if (m.IsKeywordEnabled("_LIGHTINGMODE_FLAT")) return "ShadowRampFlat";
             if (m.shader.name.ToLowerInvariant().Contains("poiyomi") && m.HasProperty("_ShadowStrength") && m.GetFloat("_ShadowStrength") < 0.5f)
                 return "ShadowRampRealisticVerySoft";
@@ -731,7 +831,6 @@ namespace QuestKit
             return "ShadowRampToon2Band";
         }
 
-        // VRChat's mobile shaders all read only the first UV set. The particle ones also read vertex colour.
         static bool UsesUV0Only(Shader s)
         {
             return s != null && s.name.StartsWith("VRChat/Mobile/");
@@ -800,8 +899,6 @@ namespace QuestKit
             return 0;
         }
 
-        // ---------------------------------------------------------------- meshes
-
         static Mesh CopyMesh(Mesh src, int slotCount, List<int> keepSlots, bool stripNormals)
         {
             var m = Object.Instantiate(src);
@@ -833,7 +930,6 @@ namespace QuestKit
             return m;
         }
 
-        // Maps objects in the source avatar to the same object in the copy.
         class ObjectMap
         {
             readonly Transform from, to;
@@ -842,7 +938,6 @@ namespace QuestKit
             public Component Get(Component c)
             {
                 if (c == null) return null;
-                // Walk by sibling index: object names may contain '/', which breaks Transform.Find.
                 var indices = new List<int>();
                 for (var x = c.transform; x != from; x = x.parent)
                 {

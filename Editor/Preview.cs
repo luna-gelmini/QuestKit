@@ -3,7 +3,6 @@ using UnityEngine;
 
 namespace QuestKit
 {
-    // Renders the PC avatar and its Quest copy side by side: full body, then a face close-up.
     public static class Preview
     {
         const int Cell = 320;
@@ -29,7 +28,6 @@ namespace QuestKit
                 for (int view = 0; view < 2; view++)
                     for (int i = 0; i < 2; i++)
                     {
-                        // Only the avatar being shot and the lights stay visible.
                         foreach (var r in roots) r.SetActive(r == shots[i] || (wasActive[r] && r.GetComponentInChildren<Light>() != null && r.GetComponentInChildren<Animator>() == null));
                         Frame(cam, shots[i], view == 1);
                         cam.Render();
@@ -52,6 +50,8 @@ namespace QuestKit
         }
 
         public static string LastSummary;
+
+        public static int bodyOff, bodyAreas, faceOff, faceAreas;
 
         public static string ShortSummary
         {
@@ -81,24 +81,27 @@ namespace QuestKit
                 var pcPx = img.GetPixels(pcX, 0, w, h);
                 var qPx = img.GetPixels(qX, 0, w, h);
                 double pcSum = 0, qSum = 0;
-                int pcN = 0, qN = 0, hot = 0, cells = 0;
+                int pcN = 0, qN = 0, hot = 0, cells = 0, off = 0;
                 for (int gy = 0; gy + Grid <= h; gy += Grid)
                     for (int gx = 0; gx + Grid <= w; gx += Grid)
                     {
                         double a = 0, b = 0;
+                        Color ca = Color.clear, cb = Color.clear;
                         int na = 0, nb = 0;
                         for (int y = gy; y < gy + Grid; y++)
                             for (int x = gx; x < gx + Grid; x++)
                             {
                                 var cp = pcPx[y * w + x];
                                 var cq = qPx[y * w + x];
-                                if (!IsBackground(cp, bg)) { a += Lum(cp); na++; }
-                                if (!IsBackground(cq, bg)) { b += Lum(cq); nb++; }
+                                if (!IsBackground(cp, bg)) { a += Lum(cp); ca += cp; na++; }
+                                if (!IsBackground(cq, bg)) { b += Lum(cq); cb += cq; nb++; }
                             }
                         pcSum += a; qSum += b; pcN += na; qN += nb;
                         int need = Grid * Grid / 3;
                         if (na < need || nb < need) continue;
                         cells++;
+                        var cd = ca / na - cb / nb;
+                        if (Mathf.Max(Mathf.Abs(cd.r), Mathf.Abs(cd.g), Mathf.Abs(cd.b)) > 0.2f) off++;
                         float d = (float)(b / nb - a / na);
                         if (Mathf.Abs(d) < 0.12f) continue;
                         hot++;
@@ -111,6 +114,7 @@ namespace QuestKit
                             img.SetPixel(qX + gx + Grid - 1, gy + i, col);
                         }
                     }
+                if (view == 0) { bodyOff = off; bodyAreas = cells; } else { faceOff = off; faceAreas = cells; }
                 if (pcN == 0 || qN == 0) continue;
                 float pcL = (float)(pcSum / pcN), qL = (float)(qSum / qN);
                 float pct = (qL - pcL) / Mathf.Max(0.01f, pcL) * 100f;

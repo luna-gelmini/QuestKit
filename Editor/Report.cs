@@ -15,7 +15,10 @@ namespace QuestKit
             public string when;
             public int triangles, materialSlots, skinnedMeshes, physBones, physBoneTransforms, contacts, parameterCost, editsApplied, layersLifted;
             public float measuredMB = -1;
+            public float expectedMB = -1;
             public List<string> notes = new List<string>();
+            public List<BuildCheck.Item> checks = new List<BuildCheck.Item>();
+            public List<Weights.Item> weights = new List<Weights.Item>();
         }
 
         [System.Serializable]
@@ -75,15 +78,21 @@ namespace QuestKit
             s.editsApplied = plan.lastEdits;
             s.layersLifted = plan.lastLayers;
             s.notes = plan.lastNotes.ToList();
+            s.checks = plan.lastChecks.ToList();
+            s.expectedMB = plan.Project()[Stat.DownloadMB];
             Directory.CreateDirectory(folder);
             File.WriteAllText(PathFor(folder), JsonUtility.ToJson(new Pair { current = s, previous = old != null ? old.current : null }, true));
         }
 
-        public static void SetMeasured(string folder, float mb)
+        public static void SetMeasured(string folder, float mb, List<Weights.Item> weights = null)
         {
             var pair = Load(folder);
             if (pair == null || pair.current == null) return;
             pair.current.measuredMB = mb;
+            pair.current.checks.RemoveAll(c => c.name == BuildCheck.DownloadName || c.name == BuildCheck.UnpackedName);
+            if (pair.current.expectedMB > 0) pair.current.checks.Add(BuildCheck.Download(pair.current.expectedMB, mb));
+            pair.current.weights = weights ?? new List<Weights.Item>();
+            if (pair.current.weights.Count > 0) pair.current.checks.Add(BuildCheck.Unpacked(pair.current.weights.Sum(w => w.MB)));
             File.WriteAllText(PathFor(folder), JsonUtility.ToJson(pair, true));
         }
 

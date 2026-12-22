@@ -4,13 +4,10 @@ using UnityEngine;
 
 namespace QuestKit
 {
-    // Poiyomi "UV Tile Discard" (UDIM discard) hides parts of a mesh by UV tile, and toggles often animate it.
-    // Quest shaders can't do that, so the parts hidden by default are cut out of the mesh instead.
     public static class UdimDiscard
     {
         static readonly Regex Row = new Regex(@"^_UDIMDiscardRow(\d)_(\d)$");
 
-        // Reads the saved value even when a locked Poiyomi shader no longer exposes the property.
         static Dictionary<string, float> Saved(Material m)
         {
             var d = new Dictionary<string, float>();
@@ -27,7 +24,6 @@ namespace QuestKit
             return d;
         }
 
-        // Null when the material hides nothing.
         public static bool[,] Tiles(Material m, out int uvChannel)
         {
             uvChannel = 0;
@@ -55,7 +51,6 @@ namespace QuestKit
             return col >= 0 && col <= 3 && row >= 0 && row <= 3 && tiles[row, col];
         }
 
-        // Returns a copy of the mesh without the hidden triangles, or null when nothing is hidden.
         public static Mesh Apply(Mesh mesh, Material[] mats)
         {
             if (mesh == null || mats == null || !mesh.isReadable) return null;
@@ -73,7 +68,6 @@ namespace QuestKit
                 var keep = new List<int>(src.Length);
                 for (int t = 0; t + 2 < src.Length; t += 3)
                 {
-                    // Poiyomi discards per vertex: a triangle goes when its corners are in hidden tiles.
                     if (Hidden(tiles, uv[src[t]]) && Hidden(tiles, uv[src[t + 1]]) && Hidden(tiles, uv[src[t + 2]])) continue;
                     keep.Add(src[t]); keep.Add(src[t + 1]); keep.Add(src[t + 2]);
                 }

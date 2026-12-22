@@ -6,8 +6,6 @@ using UnityEngine;
 
 namespace QuestKit
 {
-    // Unity mesh compression for the generated Quest meshes: the level each renderer gets,
-    // which meshes must stay uncompressed, and a check of what compression really changed.
     public static class MeshCompression
     {
         public static ModelImporterMeshCompression LevelFor(QuestPlan plan, Renderer r, string relPath, HashSet<Renderer> seams)
@@ -18,11 +16,8 @@ namespace QuestKit
             return plan.meshCompression;
         }
 
-        // Renderers whose open boundary meets another renderer's open boundary (a head and a body
-        // joined at the neck). Compressing either side differently would open a crack there.
         public static HashSet<Renderer> SharedSeams(GameObject root)
         {
-            // Split meshes share boundary vertices at the same spot; clothing near skin only comes close.
             const float cell = 0.00002f;
             var owners = new Dictionary<Vector3Int, List<int>>();
             var renderers = new List<Renderer>();
@@ -59,7 +54,6 @@ namespace QuestKit
             foreach (var kv in pairs)
             {
                 int a = (int)(kv.Key >> 32), b = (int)(kv.Key & 0xffffffff);
-                // A real seam is a good part of at least one side's open edge, not a few stray points.
                 if (kv.Value < 8 || kv.Value < 0.25f * Mathf.Min(counts[a], counts[b])) continue;
                 result.Add(renderers[a]);
                 result.Add(renderers[b]);
@@ -122,9 +116,6 @@ namespace QuestKit
             return open.Select(w => toWorld.MultiplyPoint3x4(v[first[w]])).ToList();
         }
 
-        // Builds the saved meshes into a throwaway Windows bundle, loads them back and reports the
-        // largest position, UV and normal change per renderer. Medium keeps positions exact and
-        // UVs under a pixel; High is coarser.
         public static List<string> Verify(List<KeyValuePair<Renderer, string>> meshes, Transform root)
         {
             var lines = new List<string>();

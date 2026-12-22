@@ -9,7 +9,6 @@ namespace QuestKit
         Contacts, Constraints, ParticleSystems, TextureMemoryMB, DownloadMB
     }
 
-    // Android limits from the VRChat performance rank docs. Excellent, Good, Medium, Poor.
     public static class QuestLimits
     {
         static readonly float[][] Table =
@@ -39,7 +38,6 @@ namespace QuestKit
             "Contacts", "Constraints", "Particle systems", "Texture memory (MB)", "Download size (MB)"
         };
 
-        // Over the Poor limit VRChat drops every one of these on Quest, even on a Very Poor avatar.
         public static bool IsHardCap(Stat s)
         {
             return s == Stat.PhysBones || s == Stat.PhysBoneTransforms || s == Stat.PhysBoneColliders

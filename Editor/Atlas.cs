@@ -5,8 +5,6 @@ using UnityEngine;
 
 namespace QuestKit
 {
-    // Packs Toon Standard materials that share their settings into one texture, so each mesh draws
-    // with a single material.
     public static class Atlas
     {
         public const int MaxSize = 2048;
@@ -30,13 +28,16 @@ namespace QuestKit
             return e.mode + "|" + QuestBuilder.RampFor(m) + "|" + cull + "|" + LilLooks.LookKey(m) + "|" + string.Join(";", toggles.ToArray());
         }
 
-        public static bool Eligible(MatEntry e, out string why)
+        public static bool Eligible(QuestPlan plan, MatEntry e, out string why)
         {
             why = null;
             if (e.mode != MatMode.ToonStandard && e.mode != MatMode.ToonStandardOutline && e.mode != MatMode.ToonLit) { why = "not Toon Standard or Toon Lit"; return false; }
             if (e.mainTex == null) { why = "no texture"; return false; }
+            if (LilLooks.MatcapReplaces(e.src)) { why = "shows only its matcap"; return false; }
             if (!e.uvInRange) { why = "its UVs repeat the texture"; return false; }
             if (e.hasExtraMaps) { why = "uses a normal map or matcap mask"; return false; }
+            if (e.swapOnly) { why = "only swapped in by an animation or toggle"; return false; }
+            if (e.users.Any(u => plan.renderers.Any(i => i.path == u && i.materialsAnimated))) { why = "an animation swaps materials on its mesh"; return false; }
             if (e.colorScale > 0) { why = "has a colour radial"; return false; }
             return true;
         }
@@ -47,7 +48,7 @@ namespace QuestKit
             foreach (var e in plan.materials)
             {
                 string why;
-                if (!plan.atlas || !Eligible(e, out why)) continue;
+                if (!plan.atlas || !Eligible(plan, e, out why)) continue;
                 var k = GroupKey(plan, e);
                 Group g;
                 if (!groups.TryGetValue(k, out g)) groups[k] = g = new Group { key = k };
@@ -70,7 +71,6 @@ namespace QuestKit
             return result;
         }
 
-        // Builds the atlas textures and material for a group. Returns the UV rect of each material.
         public static Dictionary<Material, Rect> Build(QuestPlan plan, Group g, string folder, out Material atlasMat, Material template)
         {
             var mains = new List<Texture2D>();
@@ -90,12 +90,11 @@ namespace QuestKit
                 var px = TextureUtil.Pixels(e.MainOrBaked, size, out w, out h);
                 Color tint = e.src.HasProperty("_Color") ? e.src.GetColor("_Color") : Color.white;
                 for (int i = 0; i < px.Length; i++) px[i] = new Color(px[i].r * tint.r, px[i].g * tint.g, px[i].b * tint.b, 1);
-                // Toon Lit has no emission, so glow is painted into the colour instead.
                 if (e.emissive && (template.shader.name == "VRChat/Mobile/Toon Lit" || plan.bakeGlowIntoAtlas))
                 {
-                    var glow = QuestBuilder.EmissionColorFor(e.src);
+                    var glow = e.GlowColor;
                     int gw, gh;
-                    var gp = TextureUtil.Pixels(e.emissionTex != null ? e.emissionTex : e.mainTex, Mathf.Max(w, h), out gw, out gh);
+                    var gp = TextureUtil.Pixels(e.GlowTex != null ? e.GlowTex : e.mainTex, Mathf.Max(w, h), out gw, out gh);
                     for (int y = 0; y < h; y++)
                         for (int x = 0; x < w; x++)
                         {
@@ -109,9 +108,9 @@ namespace QuestKit
                 var ep = new Color[w * h];
                 if (e.emissive)
                 {
-                    var glow = QuestBuilder.EmissionColorFor(e.src) / emissionScale;
+                    var glow = e.GlowColor / emissionScale;
                     int ew, eh;
-                    var src = TextureUtil.Pixels(e.emissionTex != null ? e.emissionTex : e.mainTex, Mathf.Max(w, h), out ew, out eh);
+                    var src = TextureUtil.Pixels(e.GlowTex != null ? e.GlowTex : e.mainTex, Mathf.Max(w, h), out ew, out eh);
                     for (int y = 0; y < h; y++)
                         for (int x = 0; x < w; x++)
                         {
@@ -148,7 +147,6 @@ namespace QuestKit
                 }
                 ea.Apply();
                 emissionAtlas = TextureUtil.WritePng(ea.GetPixels(), ea.width, ea.height, folder + "/" + QuestBuilder.Safe(name) + "_Emission.png");
-                // Glow is soft by nature; half resolution saves a quarter of the atlas memory.
                 TextureUtil.SetAndroidSize(emissionAtlas, Mathf.Max(256, Mathf.NextPowerOfTwo(Mathf.Max(atlas.width, atlas.height)) / 2));
                 Object.DestroyImmediate(ea);
             }
@@ -184,8 +182,6 @@ namespace QuestKit
             return t;
         }
 
-        // Moves each atlased submesh's UVs into its rect, duplicating vertices shared between
-        // submeshes that land in different rects, then joins submeshes that now share a material.
         public static Mesh Remap(Mesh mesh, Material[] srcMats, Dictionary<Material, Rect> rects, Dictionary<Material, Material> finalMats, out Material[] newMats)
         {
             var d = new MeshData(mesh);
@@ -243,7 +239,6 @@ namespace QuestKit
         }
     }
 
-    // Full copy of a mesh's per-vertex data, so vertices can be duplicated and the mesh rebuilt.
     public class MeshData
     {
         public List<Vector3> pos = new List<Vector3>(), nrm = new List<Vector3>();
@@ -312,7 +307,6 @@ namespace QuestKit
             return pos.Count - 1;
         }
 
-        // Rebuilds the mesh; with keep, vertices not flagged are dropped and indices remapped.
         public Mesh Build(string name, List<List<int>> subs, List<MeshTopology> topo, bool[] keep = null)
         {
             var map = new int[pos.Count];

@@ -8,11 +8,6 @@ using VRC.SDK3.Avatars.ScriptableObjects;
 
 namespace QuestKit
 {
-    // Colour toggles made with PC shader features (Poiyomi decal alpha, hue shift, decal colour)
-    // do nothing on Quest. On the Quest copy those FX layers are removed together with their menu
-    // controls and parameters, and a hue radial on Toon Standard meshes becomes a colour radial:
-    // the base texture is brightened and the material colour darkened by the same amount, so the
-    // default look is unchanged and animating the colour can tint the mesh any hue.
     public static class ColorRadials
     {
         public class Layer
@@ -20,7 +15,7 @@ namespace QuestKit
             public string name;
             public bool hue;
             public HashSet<string> paths = new HashSet<string>();
-            public HashSet<string> targetMats = new HashSet<string>(); // material names with spaces removed; "*" = any
+            public HashSet<string> targetMats = new HashSet<string>();
         }
 
         public class Result
@@ -39,7 +34,6 @@ namespace QuestKit
             return toonStandard != null && toonStandard.FindPropertyIndex(prop) >= 0;
         }
 
-        // "_DecalHueShift1_NewMaterial21" -> base "_DecalHueShift1", suffix "NewMaterial21".
         static void Split(Material[] mats, string prop, out string baseProp, out string suffix)
         {
             baseProp = prop;
@@ -112,9 +106,6 @@ namespace QuestKit
                 if (dead && any) res.dead.Add(info);
             }
 
-            // Hue radials -> one colour radial over meshes whose Quest materials are all Toon
-            // Standard and all named by some hue layer.
-            // Materials named by any hue layer (a mesh may mix two hair materials, one per layer).
             var named = new HashSet<string>(res.dead.Where(x => x.hue).SelectMany(x => x.targetMats));
             named.Remove("*");
             foreach (var l in res.dead.Where(x => x.hue))
@@ -150,10 +141,6 @@ namespace QuestKit
             return res;
         }
 
-        // ------------------------------------------------------------ materials
-
-        // Brightens a colourable material's texture so a white tint shows its full colour, and
-        // returns the tint that restores the original look.
         public static float Brighten(Color[] px)
         {
             var lum = px.Where(c => c.a > 0.1f).Select(c => Mathf.Max(c.r, Mathf.Max(c.g, c.b))).OrderBy(v => v).ToList();
@@ -165,8 +152,6 @@ namespace QuestKit
             return 1f / k;
         }
 
-        // ------------------------------------------------------------ Quest copy
-
         public static string Apply(GameObject copy, QuestPlan plan, string folder)
         {
             var res = plan.colorRadials;
@@ -175,7 +160,6 @@ namespace QuestKit
             var fx = Fx(d);
             if (fx == null) return null;
 
-            // Own copy of FX (AnimationRemap leaves the PC one when it changed nothing).
             if (!AssetDatabase.GetAssetPath(fx).StartsWith(folder))
             {
                 var path = AssetDatabase.GenerateUniqueAssetPath(folder + "/" + QuestBuilder.Safe(fx.name) + "_Quest.controller");
@@ -214,14 +198,6 @@ namespace QuestKit
             removedParams.ExceptWith(stillUsed);
             EditorUtility.SetDirty(fx);
 
-            // Parameters and menu: Quest copies without the removed ones.
-            if (d.expressionParameters != null && removedParams.Count > 0)
-            {
-                var ep = Object.Instantiate(d.expressionParameters);
-                ep.parameters = ep.parameters.Where(p => !removedParams.Contains(p.name)).ToArray();
-                AssetDatabase.CreateAsset(ep, AssetDatabase.GenerateUniqueAssetPath(folder + "/" + QuestBuilder.Safe(d.expressionParameters.name) + "_Quest.asset"));
-                d.expressionParameters = ep;
-            }
             int controls = 0;
             if (d.expressionsMenu != null && removedParams.Count > 0)
                 d.expressionsMenu = CleanMenu(d.expressionsMenu, removedParams, radialParam, folder, new Dictionary<VRCExpressionsMenu, VRCExpressionsMenu>(), ref controls);
@@ -253,7 +229,6 @@ namespace QuestKit
             foreach (var c in t.children) { if (t.blendType == BlendTreeType.Direct) yield return c.directBlendParameter; foreach (var p in TreeParams(c.motion)) yield return p; }
         }
 
-        // Replaces the layer's clips with one colour clip played by the same motion-time parameter.
         static string MakeRadial(AnimatorControllerLayer l, QuestPlan plan, Result res, string folder)
         {
             var state = States(l.stateMachine).FirstOrDefault(s => s.timeParameterActive);
@@ -266,14 +241,11 @@ namespace QuestKit
                 var e = plan.Mat(r.sharedMaterials.First(m => m != null));
                 float dim = e != null && e.colorScale > 0 ? e.colorScale : 1f;
                 var curves = new[] { new AnimationCurve(), new AnimationCurve(), new AnimationCurve() };
-                // 0: the original colour; then a hue wheel.
                 const int steps = 12;
                 for (int i = 0; i <= steps; i++)
                 {
                     float t = i / (float)steps;
-                    // The material tint is already in the brightened texture.
                     Color c = i == 0 ? new Color(dim, dim, dim) : Color.HSVToRGB((i - 1) / (float)(steps - 1), 0.75f, 1f);
-                    // Time in seconds: the clip is 1 s long, motion time 0..1.
                     for (int ch = 0; ch < 3; ch++) curves[ch].AddKey(new Keyframe(t, c[ch]));
                 }
                 var type = r.GetType();
@@ -292,7 +264,6 @@ namespace QuestKit
             if (menu == null) return null;
             VRCExpressionsMenu cached;
             if (done.TryGetValue(menu, out cached)) return cached;
-            // Menus from packages stay as they are unless something in them changes.
             done[menu] = menu;
             var controls = new List<VRCExpressionsMenu.Control>();
             bool changed = false;

@@ -4,13 +4,8 @@ using UnityEngine;
 
 namespace QuestKit
 {
-    // Carries lilToon features over to Toon Standard: matcap, rim light and normal maps map to
-    // their Toon Standard versions, and extra main texture layers (decals, overlays) are baked into
-    // the base texture.
     public static class LilLooks
     {
-        // A locked Poiyomi shader compiles unanimated properties into constants, so HasProperty is
-        // false for them. Their values are still saved on the material.
         public static float SavedFloat(Material m, string name, float fallback)
         {
             if (m.HasProperty(name)) return m.GetFloat(name);
@@ -63,14 +58,16 @@ namespace QuestKit
             }
         }
 
-        // Poiyomi: the stronger of its first two matcaps carries over. Normal maps only when the
-        // material is lit (Flat lighting ignores them, and each one costs download size).
+        public static bool MatcapReplaces(Material p)
+        {
+            return p.shader.name.ToLowerInvariant().Contains("poiyomi") && On(p, "_MatcapEnable") && Get(p, "_MatcapReplace") > 0.95f
+                && p.HasProperty("_Matcap") && p.GetTexture("_Matcap") != null && (!p.HasProperty("_MatcapMask") || p.GetTexture("_MatcapMask") == null);
+        }
+
         static void ApplyPoiyomi(Material p, Material q)
         {
             string best = null;
             float bestStrength = 0f;
-            // Poiyomi's mixed matcap scales with the surface colour (it stays matte on black cloth);
-            // Toon Standard's additive matcap doesn't, so that part is weighted by the albedo.
             float albedo = Albedo(p);
             foreach (var suf in new[] { "", "2" })
             {
@@ -88,6 +85,17 @@ namespace QuestKit
                 q.SetFloat("_MatcapType", Get(p, "_Matcap" + best + "Multiply") > 0.5f ? 1 : 0);
                 var mask = p.HasProperty("_Matcap" + best + "Mask") ? p.GetTexture("_Matcap" + best + "Mask") : null;
                 if (mask != null) q.SetTexture("_MatcapMask", mask);
+                q.EnableKeyword("USE_MATCAP");
+            }
+            if (MatcapReplaces(p))
+            {
+                var c = (p.HasProperty("_MatcapColor") ? p.GetColor("_MatcapColor") : Color.white) * (p.HasProperty("_MatcapIntensity") ? p.GetFloat("_MatcapIntensity") : 1f);
+                q.SetTexture("_MainTex", null);
+                q.SetColor("_Color", new Color(Mathf.Clamp01(c.r), Mathf.Clamp01(c.g), Mathf.Clamp01(c.b), 1));
+                q.SetTexture("_Matcap", p.GetTexture("_Matcap"));
+                q.SetTexture("_MatcapMask", null);
+                q.SetFloat("_MatcapStrength", 1);
+                q.SetFloat("_MatcapType", 1);
                 q.EnableKeyword("USE_MATCAP");
             }
             if (!p.IsKeywordEnabled("_LIGHTINGMODE_FLAT") && p.HasProperty("_BumpMap") && p.GetTexture("_BumpMap") != null)
@@ -119,7 +127,6 @@ namespace QuestKit
             return m.HasProperty(prop) ? m.GetFloat(prop) : 0f;
         }
 
-        // Look settings the atlas must keep apart: materials in one atlas share one Quest material.
         public static string LookKey(Material m)
         {
             var q = new Material(Shader.Find("VRChat/Mobile/Toon Standard"));
@@ -133,10 +140,6 @@ namespace QuestKit
             finally { Object.DestroyImmediate(q); }
         }
 
-        // Returns a new texture with lilToon's 2nd and 3rd main layers composited on top, or null
-        // when there is nothing that can be baked (no layers, or layers that use their own UVs).
-        // tintBaked: Poiyomi tints the main texture before its decals, so with decals the material
-        // colour is baked in too and the Quest material must use white.
         public static Texture BakeLayers(Material m, Texture main, string folder, int size)
         {
             bool tintBaked;
@@ -159,7 +162,6 @@ namespace QuestKit
             {
                 px = TextureUtil.ReadSource(main, out w, out h);
                 srcSide = Mathf.Max(w, h);
-                // Decals sharper than the base (tattoos on a 512 skin) would blur: bake at their size.
                 int want = 0;
                 foreach (var d in decals) { var dt = m.GetTexture("_DecalTexture" + d); if (dt != null) want = Mathf.Max(want, Mathf.Max(dt.width, dt.height)); }
                 want = Mathf.Min(want, 2048);
@@ -167,7 +169,6 @@ namespace QuestKit
             }
             else
             {
-                // No main texture: Poiyomi shows the colour alone, so decals go onto a flat white base.
                 w = h = Mathf.Clamp(size, 64, 512);
                 px = new Color[w * h];
                 for (int i = 0; i < px.Length; i++) px[i] = Color.white;
@@ -211,16 +212,12 @@ namespace QuestKit
             if (relief != null) BakeRelief(relief, px, w, h, m.HasProperty("_BumpScale") ? m.GetFloat("_BumpScale") : 1f);
             var path = folder + "/" + QuestBuilder.Safe(m.name) + "_Layers.png";
             var baked = TextureUtil.WritePng(px, w, h, path);
-            // An upscaled bake keeps the same share of its source on Quest, up to 1024.
             if (srcSide > 0 && Mathf.Max(w, h) > srcSide) size = Mathf.Max(size, Mathf.Min(1024, size * Mathf.Max(w, h) / srcSide));
-            // No main texture: the bake is only a colour plus decals and relief, never more than it was made at.
             if (main == null) size = Mathf.Min(size, Mathf.Max(w, h), 256);
             TextureUtil.SetAndroidSize(baked, size);
             return baked;
         }
 
-        // Poiyomi decal slots (0-3) that show: enabled, with some blend alpha. An empty texture slot
-        // is white in Poiyomi, so a decal without a texture is a flat colour.
         static System.Collections.Generic.List<string> PoiDecals(Material m)
         {
             var list = new System.Collections.Generic.List<string>();
@@ -291,7 +288,6 @@ namespace QuestKit
                 }
         }
 
-        // A clamped layer (a scar or tattoo placed once with tiling and offset) must not repeat.
         static float Wrap(float t, TextureWrapMode mode)
         {
             switch (mode)
@@ -321,9 +317,6 @@ namespace QuestKit
             return o;
         }
 
-        // Poiyomi Flat materials still show their normal map through matcaps and reflections (knit
-        // ribbing on white socks). The Quest copy drops normal maps there to save download, so the
-        // relief is baked into the colour instead.
         static Texture FlatRelief(Material m)
         {
             if (!m.IsKeywordEnabled("_LIGHTINGMODE_FLAT") || !m.HasProperty("_BumpMap")) return null;
@@ -340,7 +333,6 @@ namespace QuestKit
                 for (int x = 0; x < w; x++)
                 {
                     var c = np[Mathf.Min(nh - 1, y * nh / h) * nw + Mathf.Min(nw - 1, x * nw / w)];
-                    // DXT5nm-style maps keep X in alpha; plain ones in red.
                     float nx = (c.r > 0.99f && c.b > 0.99f ? c.a : c.r) * 2 - 1, ny = c.g * 2 - 1;
                     nx *= scale; ny *= scale;
                     float nz = Mathf.Sqrt(Mathf.Max(0, 1 - nx * nx - ny * ny));

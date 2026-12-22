@@ -8,8 +8,6 @@ using VRC.SDKBase.Validation.Performance.Stats;
 
 namespace QuestKit
 {
-    // Runs the VRChat SDK's own Quest performance rating and upload validation on a built copy,
-    // plus a few problems the SDK only reports when you press Build & Publish.
     public class UploadCheck
     {
         public enum Level { Info, Warning, Blocker }
@@ -27,7 +25,6 @@ namespace QuestKit
 
         public bool HasBlockers { get { return items.Any(i => i.level == Level.Blocker); } }
 
-        // Over Poor on these, Quest drops every one of them, whatever the overall rank.
         static readonly HashSet<AvatarPerformanceCategory> HardCaps = new HashSet<AvatarPerformanceCategory>
         {
             AvatarPerformanceCategory.PhysBoneComponentCount, AvatarPerformanceCategory.PhysBoneTransformCount,

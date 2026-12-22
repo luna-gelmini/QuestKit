@@ -2,11 +2,6 @@ using UnityEngine;
 
 namespace QuestKit
 {
-    // SkinnedMeshRenderer.BakeMesh in edit mode can hand back the unskinned bind pose when the
-    // renderer hasn't been skinned since a reload (seen on an armature scaled x100: the baked body
-    // came out 1 cm tall). Bake checks a few vertices against the bones and skins on the CPU when
-    // they disagree. Output space matches BakeMesh(mesh, true): the renderer's position and
-    // rotation, no scale.
     public static class Skinning
     {
         public static void Bake(SkinnedMeshRenderer smr, Mesh dst)
@@ -79,7 +74,6 @@ namespace QuestKit
                 int frames = src.GetBlendShapeFrameCount(s);
                 if (frames == 0) continue;
                 if (d == null) d = new Vector3[v.Length];
-                // Linear between the frames around the weight; below the first frame, scale from zero.
                 int f = 0;
                 while (f < frames - 1 && src.GetBlendShapeFrameWeight(s, f) < w) f++;
                 float fw = src.GetBlendShapeFrameWeight(s, f);

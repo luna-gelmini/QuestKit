@@ -7,8 +7,6 @@ namespace QuestKit
 {
     public static class MeshMerger
     {
-        // Combines skinned meshes into baseR. Same materials share one submesh, blend shapes are
-        // joined by name, and the other renderers are removed.
         public static void Merge(List<SkinnedMeshRenderer> members, SkinnedMeshRenderer baseR)
         {
             members = members.OrderBy(m => m == baseR ? 0 : 1).ToList();
@@ -71,7 +69,6 @@ namespace QuestKit
                     for (int i = 0; i < n; i++) uvs[c].Add(i < list.Count ? list[i] : Vector4.zero);
                 }
 
-                // Bind poses are relative to the mesh; re-express them for the base renderer's space.
                 var remap = new int[Mathf.Max(1, r.bones.Length)];
                 var srcBones = r.bones;
                 var srcBinds = mesh.bindposes;

@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
 using UnityEngine;
@@ -6,15 +7,14 @@ namespace QuestKit
 {
     public static class TextureUtil
     {
-        // Reads any texture (compressed or not readable) through the GPU, in sRGB.
-        public static Color[] Read(Texture tex, int maxSize, out int w, out int h)
+        public static Color[] Read(Texture tex, int maxSize, out int w, out int h, Vector2? scale = null, Vector2? offset = null)
         {
             float s = maxSize > 0 ? Mathf.Min(1f, maxSize / (float)Mathf.Max(tex.width, tex.height)) : 1f;
             w = Mathf.Max(1, Mathf.RoundToInt(tex.width * s));
             h = Mathf.Max(1, Mathf.RoundToInt(tex.height * s));
             var rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
-            Graphics.Blit(tex, rt);
             var prev = RenderTexture.active;
+            Graphics.Blit(tex, rt, scale ?? Vector2.one, offset ?? Vector2.zero);
             RenderTexture.active = rt;
             var t2 = new Texture2D(w, h, TextureFormat.RGBA32, false, false);
             t2.ReadPixels(new Rect(0, 0, w, h), 0, 0);
@@ -26,7 +26,6 @@ namespace QuestKit
             return px;
         }
 
-        // The imported size depends on the active platform, so ask the importer for the PC size.
         public static int SourceSize(Texture tex)
         {
             var ti = AssetImporter.GetAtPath(AssetDatabase.GetAssetPath(tex)) as TextureImporter;
@@ -37,7 +36,6 @@ namespace QuestKit
             return Mathf.Min(Mathf.Max(w, h), max);
         }
 
-        // Full-resolution pixels from the source file when it's a PNG or JPG, else from the GPU copy.
         public static Color[] ReadSource(Texture tex, out int w, out int h)
         {
             var path = AssetDatabase.GetAssetPath(tex);
@@ -64,7 +62,32 @@ namespace QuestKit
             return Read(tex, 0, out w, out h);
         }
 
-        // Source pixels scaled so the longest side is at most maxSide.
+        public const int FlatSize = 32;
+        static readonly Dictionary<string, bool> flat = new Dictionary<string, bool>();
+
+        public static bool IsFlat(Texture tex)
+        {
+            if (!(tex is Texture2D)) return false;
+            var path = AssetDatabase.GetAssetPath(tex);
+            if (string.IsNullOrEmpty(path)) return false;
+            var key = path + "|" + AssetDatabase.GetAssetDependencyHash(path);
+            bool f;
+            if (flat.TryGetValue(key, out f)) return f;
+            int w, h;
+            f = OneColour(Read(tex, 64, out w, out h)) && OneColour(ReadSource(tex, out w, out h));
+            flat[key] = f;
+            return f;
+        }
+
+        static bool OneColour(Color[] px)
+        {
+            Color lo = px[0], hi = px[0];
+            foreach (var c in px)
+                for (int i = 0; i < 4; i++) { lo[i] = Mathf.Min(lo[i], c[i]); hi[i] = Mathf.Max(hi[i], c[i]); }
+            for (int i = 0; i < 4; i++) if (hi[i] - lo[i] > 2.5f / 255f) return false;
+            return true;
+        }
+
         public static Color[] Pixels(Texture tex, int maxSide, out int w, out int h)
         {
             var px = ReadSource(tex, out w, out h);
@@ -77,8 +100,6 @@ namespace QuestKit
             return scaled;
         }
 
-        // Set by the live preview: textures stay in memory and nothing is written or reimported,
-        // so the preview runs the exact same material code as the build.
         public static bool InMemory;
 
         public static Texture2D WritePng(Color[] px, int w, int h, string assetPath)
@@ -100,7 +121,6 @@ namespace QuestKit
             return AssetDatabase.LoadAssetAtPath<Texture2D>(assetPath);
         }
 
-        // Quest-only size: the PC build keeps the original texture.
         public static void SetAndroidSize(Texture tex, int size)
         {
             if (InMemory || tex == null) return;

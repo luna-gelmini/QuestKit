@@ -44,6 +44,17 @@ After a build the planner also shows:
   out much brighter (red) or darker (blue) on Quest are outlined, with a one-line summary.
 - **Build report:** triangles, material slots, PhysBones, contacts and parameter cost, next to the
   previous build's numbers.
+- **Expected vs result:** after each build, compares what the plan promised with what came out
+  (triangles, slots, PhysBones, download size) and the Quest copy with the PC avatar (visemes,
+  blinking, animation targets, bone positions, view point, height, PC materials left in the upload).
+  Both are also photographed from the front and compared by colour, and bent into four poses to
+  find vertices that lost their bone.
+  Anything that doesn't match is listed with both values. Synced parameters are compared too:
+  VRChat matches them between PC and Quest by their place in the list.
+- **Check every Quest copy in this scene:** the same comparison for copies you already built,
+  without rebuilding them (... menu, or the button shown before you press Analyze).
+- **What takes up space:** after measuring the real size, every texture, mesh, animation and sound
+  in the Android bundle by unpacked size, and the total against VRChat's 40 MB unpacked limit.
 - **Build to fit:** rebuilds until the measured download size fits a target in MB. It first turns on
   mesh compression (Medium, then High for hidden meshes), then lowers textures, and only then
   reduces triangles.
@@ -77,9 +88,15 @@ How it decides:
   one. The stronger of the first two matcaps carries over; its mixed part is weighted by the surface
   colour, as Poiyomi's mixed mode is, so black cloth stays matte while hair keeps its sheen. Normal
   maps carry over only on lit (non-Flat) materials. Matcaps ship at 256 on Quest.
+- **Masked glow:** Quest shaders have no emission mask, so Poiyomi and lilToon glow with a mask is
+  baked into one emission texture with its colour and strength. A matcap in full replace mode
+  replaces the surface on Quest too.
+- **Pose test:** pick a pose under the live preview (VRChat's, GoGo Loco's if it is in the project,
+  or the avatar's own) to see how both versions bend, with an optional floor. On the Result tab the
+  right half is the copy you built. PhysBones don't move in the preview.
 - **PC colour toggles:** FX layers that only animate PC shader settings with no Quest
   equivalent (Poiyomi decal alpha, hue shift, decal colour) are removed from the Quest copy, with
-  their menu controls and parameters. The first hue radial becomes a colour radial: those meshes
+  their menu controls. Their synced parameters stay, so PC and Quest keep syncing. The first hue radial becomes a colour radial: those meshes
   get a brightened texture and a darker material colour, so the default look is unchanged and the
   radial tints them through a hue wheel. Turn off with *Replace PC colour toggles*.
 - **Poiyomi decals and alpha masks:** enabled decal slots (any blend mode, position, scale,
@@ -92,7 +109,9 @@ How it decides:
 - **Texture sizes:** the budget comes from the 10 MB Quest download limit minus the meshes. Every
   texture starts small and the one with the most surface per pixel is doubled until the budget is
   spent. Face textures start at 1024. Sizes are set as Android overrides, so the PC build keeps
-  full resolution.
+  full resolution. A texture that is one colour everywhere ships at 32.
+- **Duplicates:** textures with identical files and import settings, and Quest materials that came
+  out identical, are shared. Materials stay apart when Modular Avatar's Material Swap is used.
 - **PhysBones:** above the Poor limits Quest disables every PhysBone, even on a Very Poor avatar.
   The planner picks the set that moves the most of the mesh within those limits, counting the
   extra endpoint bone VRChat adds to every chain end. Three or more sibling chains with the same
@@ -112,6 +131,8 @@ How it decides:
   break: lilToon glow animation (remapped to Toon Standard), material swaps (pointed at the Quest
   materials) and curves on merged meshes. This covers the descriptor and Modular Avatar and
   VRCFury components.
+- **Swapped-in materials:** a material that is on no mesh but appears in an animation, a Modular
+  Avatar Material Setter or Swap, or a VRCFury material action gets a Quest version too.
 - **Triangles:** a built-in simplifier collapses edges by quadric error. Surviving vertices keep
   their UVs, weights and shape keys; UV islands are never torn; viseme and blink vertices are
   locked; and no collapse may move the surface more than 0.4% of the mesh size, so a mesh stops
